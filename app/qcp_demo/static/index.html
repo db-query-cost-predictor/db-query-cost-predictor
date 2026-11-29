@@ -82,6 +82,7 @@
         <select id="wm"><option value="4096" selected>4 MB (C1_baseline)</option><option value="256">256 kB (C2_reduced_work_mem)</option></select>
         <span class="mute">Used by the v1 model; match your database.</span>
       </div>
+      <div class="mute" id="planNote" aria-live="polite"></div>
       <details id="planBox">
         <summary>EXPLAIN plan (needed for the RQ1 v1 model): paste plain EXPLAIN (FORMAT JSON) output</summary>
         <p class="mute">Run <code>EXPLAIN (FORMAT JSON) &lt;your query&gt;</code> (never ANALYZE) on a TPC-H database with jit off and paste the result. Only planner estimates are used.</p>
@@ -176,7 +177,7 @@
 const $ = (id) => document.getElementById(id);
 const fmtMs = (v) => v >= 1000 ? (v/1000).toFixed(2) + " s" : v >= 100 ? v.toFixed(0) + " ms" : v >= 10 ? v.toFixed(1) + " ms" : v.toFixed(2) + " ms";
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
-let META = null, timer = null, seq = 0, measured = null, planAuto = true, lastPred = null, lastRewrite = null;
+let META = null, timer = null, measured = null, planAuto = true, lastPred = null, lastRewrite = null, inputVersion = 0;
 
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
   document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-selected", x === b));
@@ -254,26 +255,39 @@ async function post(url, body) {
 }
 const settings = () => ({ scale_factor: parseFloat($("sf").value), work_mem_kb: parseFloat($("wm").value) });
 
+// Every prediction, rewrite, comparison and export belongs to ONE input state (SQL, plan and settings). Any change bumps inputVersion at once;
+// every asynchronous answer carries the version it was requested for and is discarded if the input has moved on.
+const stale = (v) => v !== inputVersion;
+function invalidate() {
+  inputVersion++; lastPred = null; lastRewrite = null; measured = null;
+  ["rwOut", "rq2Out", "gateOut"].forEach(id => $(id).replaceChildren());
+  $("slowBadge").style.display = "none";
+}
+function clearPlanBecause(why) {   // a plan belongs to one query and one setting; never reuse it for another
+  if ($("plan").value.trim()) { $("plan").value = ""; $("planNote").textContent = `The EXPLAIN plan was cleared because ${why}: a plan belongs to one query and one setting. Paste a new one or connect a database.`; }
+  planAuto = true;
+}
+
 async function predict() {
-  const sql = $("sql").value, my = ++seq;
+  const sql = $("sql").value, ver = inputVersion;
   if (!sql.trim()) { $("result").replaceChildren(el("p", "Enter a query to see its predicted runtime.", "mute")); lastPred = null; renderHints([]); return; }
   $("run").disabled = true;
   try {
     if (META.capabilities.database.connected && planAuto) {   // live plain EXPLAIN (never ANALYZE)
       const ex = await post("/api/explain", { sql, work_mem_kb: settings().work_mem_kb });
-      if (my !== seq) return;
-      if (ex.ok) { $("plan").value = JSON.stringify(ex.plan, null, 1); $("planBox").open = true; }
-      else $("plan").value = "";
+      if (stale(ver)) return;
+      if (ex.ok) { $("plan").value = JSON.stringify(ex.plan, null, 1); $("planBox").open = true; $("planNote").textContent = ""; }
+      else { $("plan").value = ""; if (ex.error) $("planNote").textContent = ex.error; }
     }
     const plan = $("plan").value;
     const data = await post("/api/predict", { sql, plan, ...settings() });
-    if (my !== seq) return;
+    if (stale(ver)) return;
     renderResult(data);
-    lastPred = data.ok ? data : null;
+    lastPred = data.ok ? { ...data, _ver: ver } : null;
     updateSlow();
     const h = await post("/api/hints", { sql, plan });
-    if (my === seq) renderHints(h.hints || []);
-  } catch (e) { if (my === seq) renderResult({ ok: false, error: "Could not reach the server: " + e }); }
+    if (!stale(ver)) renderHints(h.hints || []);
+  } catch (e) { if (!stale(ver)) renderResult({ ok: false, error: "Could not reach the server: " + e }); }
   finally { $("run").disabled = false; }
 }
 
@@ -292,13 +306,14 @@ function renderHints(list) {
 }
 
 async function suggestRewrite() {
-  const sql = $("sql").value; if (!sql.trim()) return;
+  const sql = $("sql").value, ver = inputVersion; if (!sql.trim()) return;
   const out = $("rwOut"); out.replaceChildren(el("p", "Asking the model…", "mute")); $("btnRewrite").disabled = true;
   try {
-    const r = await post("/api/rewrite", { sql, plan: $("plan").value, predicted_ms: lastPred ? lastPred.predicted_ms : null });
+    const r = await post("/api/rewrite", { sql, plan: $("plan").value, predicted_ms: lastPred && !stale(lastPred._ver) ? lastPred.predicted_ms : null });
+    if (stale(ver)) return;   // the input changed while the model was working: this answer belongs to a different query
     out.replaceChildren();
     if (!r.ok) { out.appendChild(el("div", r.error, "err")); return; }
-    lastRewrite = r.candidate_sql;
+    lastRewrite = { sql: r.candidate_sql, ver };
     out.appendChild(el("div", r.banner, "banner"));
     out.appendChild(el("p", `Suggested by ${r.provider} / ${r.model}. ` + (r.unchanged ? "The model returned the query unchanged (no safe improvement found)." : ""), "mute"));
     const ta = el("textarea", undefined, "ro"); ta.rows = 10; ta.readOnly = true; ta.value = r.candidate_sql; ta.id = "rwSql"; out.appendChild(ta);
@@ -334,12 +349,13 @@ function renderStats(st) {
 async function loadStats() { try { renderStats(await (await fetch("/api/rewrite_stats")).json()); } catch (e) { /* optional */ } }
 
 async function runGate() {
-  const out = $("gateOut"); const sql = $("sql").value;
+  const out = $("gateOut"); const sql = $("sql").value, ver = inputVersion;
   if (!sql.trim()) { out.replaceChildren(el("p", "Enter a query first.", "mute")); return; }
   out.replaceChildren(el("p", "Running the pipeline: prediction, one LLM call, checks and 48 timed executions. This can take from seconds to a few minutes.", "mute"));
   $("btnGate").disabled = true;
   try {
     const r = await post("/api/rewrite_pipeline", { sql, threshold_ms: parseFloat($("slowMs").value) || 1000, force: $("gateForce").checked, ...settings() });
+    if (stale(ver)) { if (r.stats) renderStats(r.stats); return; }   // the run finished, but for an input that is no longer on screen
     out.replaceChildren();
     if (!r.ok) { out.appendChild(el("div", r.error, "err")); return; }
     const good = r.status === "RECOMMENDED";
@@ -364,10 +380,12 @@ $("btnGate").addEventListener("click", runGate);
 
 async function rq2Handoff() {
   const out = $("rq2Out"); out.replaceChildren(el("p", "Checking…", "mute"));
-  const sql = $("sql").value; if (!sql.trim()) { out.replaceChildren(el("p", "Enter a query first.", "mute")); return; }
+  const sql = $("sql").value, ver = inputVersion; if (!sql.trim()) { out.replaceChildren(el("p", "Enter a query first.", "mute")); return; }
   const thr = parseFloat($("slowMs").value) || 1000;
-  const flagged = !!(lastPred && lastPred.mode === "v1" && lastPred.predicted_ms !== null && lastPred.predicted_ms >= thr);
-  const r = await post("/api/rq2_export", { sql, flagged, mode: lastPred ? lastPred.mode : null, predicted_ms: lastPred ? lastPred.predicted_ms : null });
+  // Only the server's own prediction record can make this an RQ1 selection; nothing about the prediction is taken from the browser.
+  const pid = lastPred && !stale(lastPred._ver) ? lastPred.prediction_id : null;
+  const r = await post("/api/rq2_export", { sql, prediction_id: pid, threshold_ms: thr });
+  if (stale(ver)) return;
   out.replaceChildren();
   if (!r.ok) { out.appendChild(el("div", r.error || "Failed", "err")); return; }
   if (!r.supported) {
@@ -377,8 +395,8 @@ async function rq2Handoff() {
   }
   out.appendChild(el("p", `Matches the registered RQ2 shape "${r.family_name}" (parameters: ${JSON.stringify(r.parameters)}). Pipeline input check: ${r.input_status}.`));
   out.appendChild(el("p", r.selection.method === "rq1"
-    ? `Selection recorded as RQ1: model ${r.selection.model_id}, prediction ${r.selection.prediction_id} (flagged because the v1 estimate reached ${fmtMs(thr)}).`
-    : "Selection recorded as manual (the v1 model did not flag this query, or no plan was used).", "mute"));
+    ? `Selection recorded as RQ1: model ${r.selection.model_id}, prediction ${r.selection.prediction_id}, a server-side record of the v1 estimate that reached ${fmtMs(thr)}.`
+    : "Selection recorded as manual: there is no server-side v1 prediction at or above your threshold for exactly this SQL.", "mute"));
   const ev = r.evidence;
   out.appendChild(el("p", `Team's recorded RQ2 outcome for this shape: ${ev.recommended} of ${ev.total} queries recommended in all four environments, ${ev.rejected} rejected for changing the answer.`));
   out.appendChild(table(["Study query", "Decision", "Median speed-up"], ev.queries.map(q => [q.query_id, q.decision, q.median_speedup ? q.median_speedup.toFixed(2) + "×" : "–"]), [2]));
@@ -391,10 +409,15 @@ async function rq2Handoff() {
 $("btnRq2").addEventListener("click", rq2Handoff);
 
 async function predictRewrite() {
-  const box = $("rwCompare"); box.replaceChildren(el("p", "Predicting…", "mute"));
+  const box = $("rwCompare");
+  if (!lastRewrite || stale(lastRewrite.ver)) { box.replaceChildren(el("p", "The input changed; ask for a new rewrite first.", "mute")); return; }
+  if (!lastPred || stale(lastPred._ver)) { box.replaceChildren(el("p", "Predict the original query first (the comparison needs its current estimate).", "mute")); return; }
+  const ver = lastRewrite.ver, rsql = lastRewrite.sql;
+  box.replaceChildren(el("p", "Predicting…", "mute"));
   let plan = $("rwPlan") ? $("rwPlan").value : "";
-  if (META.capabilities.database.connected) { const ex = await post("/api/explain", { sql: lastRewrite, work_mem_kb: settings().work_mem_kb }); if (ex.ok) plan = JSON.stringify(ex.plan); else { box.replaceChildren(el("div", ex.error, "err")); return; } }
-  const r = await post("/api/predict", { sql: lastRewrite, plan, ...settings() });
+  if (META.capabilities.database.connected) { const ex = await post("/api/explain", { sql: rsql, work_mem_kb: settings().work_mem_kb }); if (stale(ver)) return; if (ex.ok) plan = JSON.stringify(ex.plan); else { box.replaceChildren(el("div", ex.error, "err")); return; } }
+  const r = await post("/api/predict", { sql: rsql, plan, ...settings() });
+  if (stale(ver)) return;
   box.replaceChildren();
   if (!r.ok) { box.appendChild(el("div", r.error, "err")); return; }
   if (r.predicted_ms === null || !lastPred || lastPred.predicted_ms === null) { box.appendChild(el("div", r.withheld_reason || "No estimate available for one of the queries.", "mute")); return; }
@@ -407,24 +430,35 @@ async function predictRewrite() {
 }
 
 async function verifyRewrite() {
-  const box = $("rwCompare"); box.replaceChildren(el("p", "Running both queries read-only (a few seconds)…", "mute"));
-  const r = await post("/api/verify", { original: $("sql").value, rewrite: lastRewrite, work_mem_kb: settings().work_mem_kb });
+  const box = $("rwCompare");
+  if (!lastRewrite || stale(lastRewrite.ver)) { box.replaceChildren(el("p", "The input changed; ask for a new rewrite first.", "mute")); return; }
+  const ver = lastRewrite.ver;
+  box.replaceChildren(el("p", "Running both queries read-only (a few seconds)…", "mute"));
+  const r = await post("/api/verify", { original: $("sql").value, rewrite: lastRewrite.sql, work_mem_kb: settings().work_mem_kb });
+  if (stale(ver)) return;
   box.replaceChildren();
   if (!r.ok) { box.appendChild(el("div", r.error, "err")); return; }
   const bad = r.same_result === false;
   const v = el("div", r.verdict, bad ? "err" : "banner"); box.appendChild(v);
-  box.appendChild(table(["", "Rows", "Median ms (measured)"], [["Original", r.row_counts[0], r.original_ms.toFixed(1)], ["Rewrite", r.row_counts[1], r.rewrite_ms.toFixed(1)]], [1, 2]));
-  box.appendChild(el("p", (bad ? "Measured time is shown for information only: a rewrite with a different result must not be used. " : `Measured ratio original/rewrite: ${r.speedup ? r.speedup.toFixed(2) : "n/a"}×. `) + r.note, "mute"));
+  const ms = (x) => (x === undefined || x === null ? "not measured" : x.toFixed(1));
+  box.appendChild(table(["", "Rows", "Median ms (measured)"], [["Original", r.row_counts[0], ms(r.original_ms)], ["Rewrite", r.row_counts[1], ms(r.rewrite_ms)]], [1, 2]));
+  box.appendChild(el("p", (r.same_result === true ? `Measured ratio original/rewrite: ${r.speedup ? r.speedup.toFixed(2) : "n/a"}×. ` : "No timing is reported, and no speed-up is implied, unless the results are proven identical on this snapshot. ") + r.note, "mute"));
 }
 
-function schedule() { measured = null; clearTimeout(timer); timer = setTimeout(predict, 500); }
-$("sql").addEventListener("input", () => { measured = null; $("rwOut").replaceChildren(); $("rq2Out").replaceChildren(); $("gateOut").replaceChildren(); schedule(); });
-$("plan").addEventListener("input", () => { planAuto = false; schedule(); });
-$("sf").addEventListener("change", predict); $("wm").addEventListener("change", predict);
+function schedule() { clearTimeout(timer); timer = setTimeout(predict, 500); }
+$("sql").addEventListener("input", () => {
+  clearPlanBecause("the SQL changed"); invalidate();
+  $("result").replaceChildren(el("p", "Updating…", "mute")); renderHints([]);
+  schedule();
+});
+$("plan").addEventListener("input", () => { planAuto = false; $("planNote").textContent = ""; invalidate(); $("result").replaceChildren(el("p", "Updating…", "mute")); schedule(); });
+$("sf").addEventListener("change", () => { invalidate(); predict(); });
+$("wm").addEventListener("change", () => { if (!planAuto) clearPlanBecause("work_mem changed"); invalidate(); predict(); });
 $("run").addEventListener("click", predict);
 $("example").addEventListener("change", async () => {
   const idx = $("example").value; if (idx === "") return;
   const ex = await (await fetch("/api/example?i=" + idx)).json();
+  invalidate(); $("planNote").textContent = "";
   $("sql").value = ex.sql; measured = ex.measured_ms || null;
   planAuto = !ex.plan;
   if (ex.plan) {

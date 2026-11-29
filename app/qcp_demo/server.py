@@ -2,13 +2,19 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
+import secrets
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import hints as hints_mod, paths, reports, rewrite as rewrite_mod
+from query_cost_predictor.safety import SqlSafetyError, validate_read_only_sql
 from .model import IntegrityError, Predictor, load_pilot_rows
 
 MAX_BODY = 256 * 1024
@@ -21,6 +27,8 @@ class App:
         self.predictor = Predictor()
         self.v1 = None
         self.live = None
+        self._preds: "OrderedDict[str, dict]" = OrderedDict()
+        self._pred_lock = threading.Lock()
         self.llm_opener = None  # tests inject a fake transport here
         from .attempts import AttemptLog
         self.attempts = AttemptLog(Path(runs_dir or os.environ.get("QCP_RUNS_DIR") or paths.APP_DIR / "runs"))
@@ -42,6 +50,51 @@ class App:
         if self.v1 is not None and plan:
             return self.v1.predict(sql, plan, scale_factor, work_mem_kb)
         return self.predictor.predict(sql, plan)
+
+    # ---- server-owned prediction records: the only basis for an RQ1 selection in the RQ2 export
+    def remember(self, out: dict, sql: str, plan, scale_factor: float, work_mem_kb: float) -> dict:
+        """Attach a prediction_id to a successful estimate and keep the record on the server (bounded)."""
+        if not out.get("ok") or out.get("predicted_ms") is None:
+            return out
+        try:
+            norm = validate_read_only_sql(sql).sql
+        except SqlSafetyError:
+            return out
+        plan_sha = hashlib.sha256(json.dumps(plan, sort_keys=True, default=str).encode()).hexdigest() if plan else None
+        rec = {"id": "pred-" + secrets.token_hex(10), "sql_sha256": hashlib.sha256(norm.encode()).hexdigest(), "mode": out.get("mode"),
+               "model": "reg_hgb_all" if out.get("mode") == "v1" else "pilot fallback", "run_id": self.v1.manifest["run_id"] if (self.v1 and out.get("mode") == "v1") else None,
+               "plan_sha256": plan_sha, "scale_factor": scale_factor, "work_mem_kb": work_mem_kb, "predicted_ms": out["predicted_ms"]}
+        with self._pred_lock:
+            self._preds[rec["id"]] = rec
+            while len(self._preds) > 2000:
+                self._preds.popitem(last=False)
+        out["prediction_id"] = rec["id"]
+        return out
+
+    def selection_from_record(self, sql: str, prediction_id, threshold_ms) -> dict | None:
+        """RQ1 provenance for the export, or None (= manual). Needs a server-side v1 prediction for exactly this SQL at or above the threshold."""
+        if not isinstance(prediction_id, str) or self.v1 is None:
+            return None
+        try:
+            thr = float(threshold_ms)
+            norm = validate_read_only_sql(sql).sql
+        except (TypeError, ValueError, SqlSafetyError):
+            return None
+        if not (math.isfinite(thr) and thr > 0):
+            return None
+        with self._pred_lock:
+            rec = self._preds.get(prediction_id)
+        if (rec is None or rec["mode"] != "v1" or rec["sql_sha256"] != hashlib.sha256(norm.encode()).hexdigest() or rec["predicted_ms"] < thr
+                or rec["run_id"] != self.v1.manifest["run_id"]):
+            return None
+        try:  # keep the backing record so another teammate can verify the selection
+            path = self.attempts.path.parent / "predictions.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({**rec, "threshold_ms": thr, "used_for": "rq2_export"}, sort_keys=True) + "\n")
+        except OSError:
+            return None  # cannot preserve the evidence, so do not claim an RQ1 selection
+        return {"model_id": rec["model"], "run_id": rec["run_id"], "predicted_ms": rec["predicted_ms"], "prediction_id": rec["id"]}
 
     def provenance(self) -> dict:
         """Identity of the prediction model, recorded with every rewrite attempt."""
@@ -128,11 +181,11 @@ def make_handler(app: App):
                     plan_obj = plan if not isinstance(plan, str) else json.loads(plan)
                 except json.JSONDecodeError as exc:
                     return self._json(200, {"ok": False, "error": f"EXPLAIN plan is not valid JSON: {exc}"})
-                return self._json(200, app.v1.predict(sql, plan_obj, sf, wm))
+                return self._json(200, app.remember(app.v1.predict(sql, plan_obj, sf, wm), sql, plan_obj, sf, wm))
             out = app.predictor.predict(sql, plan)
             if out.get("ok") and app.v1 is not None:
                 out["flags"].insert(0, {"level": "info", "code": "v1_needs_plan", "message": "Showing the small pilot-data fallback model. Paste a plain EXPLAIN (FORMAT JSON) plan to use the RQ1 v1 model."})
-            self._json(200, out)
+            self._json(200, app.remember(out, sql, plan, sf, wm))
 
         def _aux(self, route: str) -> None:
             from .live import LiveError
@@ -156,9 +209,7 @@ def make_handler(app: App):
                     return self._json(200, {"ok": True, "hints": hints_mod.hints_for(sql, plan_obj)})
                 if route == "/api/rq2_export":
                     from . import rq2_handoff
-                    flagged = None
-                    if body.get("flagged") and app.v1 is not None and body.get("mode") == "v1":
-                        flagged = {"model_id": "reg_hgb_all", "run_id": app.v1.manifest["run_id"], "predicted_ms": body.get("predicted_ms")}
+                    flagged = app.selection_from_record(sql, body.get("prediction_id"), body.get("threshold_ms"))   # the browser's claims are ignored
                     return self._json(200, {"ok": True, **rq2_handoff.build_manifest(sql, flagged_by=flagged)})
                 if route == "/api/rewrite_pipeline":
                     if app.live is None:

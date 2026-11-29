@@ -71,7 +71,7 @@ def recorded_evidence(family: str) -> dict[str, Any]:
 
 
 def build_manifest(sql: str, *, flagged_by: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Return {supported, ...}. flagged_by = {"model_id", "run_id", "predicted_ms"} when the v1 model selected this query."""
+    """Return {supported, ...}. flagged_by = {"model_id", "prediction_id", ...} comes from a server-held prediction record when the v1 model selected this query."""
     hit = detect_family(sql)
     if hit is None:
         return {"supported": False, "registered_families": list(NAMES.values()),
@@ -82,8 +82,10 @@ def build_manifest(sql: str, *, flagged_by: dict[str, Any] | None = None) -> dic
     digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
     item: dict[str, Any] = {"id": f"qcp-{family.replace('_', '-')}-{digest[:8]}", "family": family, "parameters": params, "sql": norm}
     if flagged_by:
-        pid = "pred-" + hashlib.sha256(f"{digest}|{flagged_by['model_id']}|{flagged_by.get('run_id', '')}|{flagged_by.get('predicted_ms')}".encode()).hexdigest()[:20]
-        item["selection"] = {"method": "rq1", "model_id": flagged_by["model_id"], "prediction_id": pid}
+        # the prediction_id must name a record the caller holds (the server issues it); it is never derived from client-supplied numbers
+        if not flagged_by.get("prediction_id") or not flagged_by.get("model_id"):
+            raise ValueError("an RQ1 selection needs the model_id and prediction_id of a recorded prediction")
+        item["selection"] = {"method": "rq1", "model_id": flagged_by["model_id"], "prediction_id": flagged_by["prediction_id"]}
     else:
         item["selection"] = {"method": "manual"}
     manifest = {"version": "rq2-input-v1", "queries": [item]}

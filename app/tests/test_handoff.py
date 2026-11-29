@@ -22,7 +22,7 @@ def test_registered_shapes_are_detected_with_the_right_parameters(q):
 def test_export_is_accepted_by_the_pipeline_cli_validator(tmp_path):
     items = []
     for i, q in enumerate(EXAMPLES):
-        r = build_manifest(q["sql"], flagged_by={"model_id": "reg_hgb_all", "run_id": "run-x", "predicted_ms": 1500.0} if i % 2 == 0 else None)
+        r = build_manifest(q["sql"], flagged_by={"model_id": "reg_hgb_all", "run_id": "run-x", "predicted_ms": 1500.0, "prediction_id": "pred-test"} if i % 2 == 0 else None)
         assert r["supported"] and r["input_status"] == "SUPPORTED"
         items.append(r["manifest"]["queries"][0])
         assert r["selection"]["method"] == ("rq1" if i % 2 == 0 else "manual")
@@ -45,3 +45,8 @@ def test_recorded_evidence_matches_the_study():
     ev = {q["family"]: build_manifest(q["sql"])["evidence"] for q in EXAMPLES}
     assert ev["date_arithmetic"]["recommended"] == 3 and ev["anti_subquery"]["recommended"] == 0
     assert ev["correlated_sum"]["rejected"] == 2
+
+
+def test_an_rq1_selection_needs_a_recorded_prediction_id():
+    with pytest.raises(ValueError, match="prediction_id"):
+        build_manifest(EXAMPLES[0]["sql"], flagged_by={"model_id": "reg_hgb_all", "run_id": "r", "predicted_ms": 5000.0})
