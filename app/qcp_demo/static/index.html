@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Database Query Cost Predictor</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#5b6577; --line:#d9dde5; --acc:#1f5fbf; --ok:#1b7f4b; --warn:#a85d00; --bad:#b3261e; --band:#cfe0f7; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b2029; --ink:#e7eaf0; --mute:#9aa4b5; --line:#2e3644; --acc:#6aa5ff; --ok:#4cc38a; --warn:#f0a34a; --bad:#ff7b72; --band:#27406b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { margin:0; font-size:18px; }
+  header p { margin:2px 0 0; color:var(--mute); font-size:13px; }
+  nav { display:flex; gap:4px; padding:0 16px; background:var(--card); border-bottom:1px solid var(--line); overflow-x:auto; }
+  nav button { background:none; border:0; border-bottom:3px solid transparent; padding:10px 12px; font:inherit; color:var(--mute); cursor:pointer; white-space:nowrap; }
+  nav button[aria-selected="true"] { color:var(--ink); border-bottom-color:var(--acc); font-weight:600; }
+  main { max-width:1050px; margin:0 auto; padding:16px; }
+  section { display:none; } section.active { display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; } @media (max-width:820px){ .grid{grid-template-columns:1fr;} }
+  textarea { width:100%; font:13px/1.4 ui-monospace, Consolas, monospace; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:8px; resize:vertical; }
+  select, button.go { font:inherit; padding:7px 10px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  button.go { background:var(--acc); color:#fff; border-color:var(--acc); cursor:pointer; } button.go:disabled{opacity:.6}
+  label { font-weight:600; font-size:13px; display:block; margin:10px 0 4px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .big { font-size:40px; font-weight:700; line-height:1.1; } .big small { font-size:16px; font-weight:400; color:var(--mute); }
+  .mute { color:var(--mute); font-size:13px; }
+  .flag { padding:7px 10px; border-radius:6px; margin:6px 0; font-size:13px; border:1px solid var(--line); }
+  .flag.warn { border-color:var(--warn); } .flag.warn b { color:var(--warn); } .flag.info b { color:var(--acc); }
+  .err { border:1px solid var(--bad); color:var(--bad); padding:10px; border-radius:6px; }
+  .chip { display:inline-block; padding:1px 8px; border-radius:99px; background:var(--bg); border:1px solid var(--line); font-size:12px; margin:0 4px 4px 0; }
+  .scale { position:relative; height:30px; margin:14px 0 4px; }
+  .scale .axis { position:absolute; top:14px; left:0; right:0; height:2px; background:var(--line); }
+  .scale .b90 { position:absolute; top:8px; height:14px; background:var(--band); opacity:.55; border-radius:3px; }
+  .scale .b50 { position:absolute; top:8px; height:14px; background:var(--band); border-radius:3px; border:1px solid var(--acc); }
+  .scale .pt { position:absolute; top:4px; width:3px; height:22px; background:var(--acc); }
+  .scale .meas { position:absolute; top:2px; width:3px; height:26px; background:var(--ok); }
+  .ticks { display:flex; justify-content:space-between; font-size:11px; color:var(--mute); }
+  table { border-collapse:collapse; width:100%; font-size:13px; } th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); } th { color:var(--mute); font-weight:600; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  .rec { color:var(--ok); font-weight:600; } .rej { color:var(--bad); font-weight:600; }
+  details summary { cursor:pointer; font-weight:600; font-size:13px; margin-top:10px; }
+  textarea.ro { background:var(--card); }
+  .banner { border:1px solid var(--warn); border-radius:6px; padding:8px 10px; font-size:13px; margin:8px 0; }
+  .sev-high { color:var(--bad); font-weight:600; } .sev-medium { color:var(--warn); font-weight:600; } .sev-low { color:var(--mute); font-weight:600; }
+  .hint { border-bottom:1px solid var(--line); padding:6px 0; font-size:13px; } .hint:last-child { border-bottom:0; }
+  button.sec { font:inherit; padding:7px 10px; border-radius:6px; border:1px solid var(--acc); background:var(--card); color:var(--acc); cursor:pointer; } button.sec:disabled { opacity:.5; cursor:not-allowed; }
+  input.num { width:90px; font:inherit; padding:5px 6px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  code { background:var(--bg); padding:1px 5px; border-radius:4px; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Database Query Cost Predictor</h1>
+  <p>Predict a PostgreSQL query's runtime from its SQL text (optionally plus a plain EXPLAIN plan) without running it &nbsp;·&nbsp; DTSC 5082, UNT</p>
+</header>
+<nav role="tablist">
+  <button role="tab" aria-selected="true" data-tab="predict">Live prediction</button>
+  <button role="tab" aria-selected="false" data-tab="perf">Model accuracy</button>
+  <button role="tab" aria-selected="false" data-tab="rq1">RQ1 team results</button>
+  <button role="tab" aria-selected="false" data-tab="rq2">RQ2 rewrite verification</button>
+  <button role="tab" aria-selected="false" data-tab="about">Scope &amp; limits</button>
+</nav>
+<main>
+
+<section id="predict" class="active">
+  <div class="grid">
+    <div class="card">
+      <div class="row">
+        <select id="example" aria-label="Load an example"><option value="">Load an example…</option></select>
+        <span class="mute" id="live">Prediction updates as you type.</span><span class="chip" id="v1badge" style="display:none"></span>
+      </div>
+      <label for="sql">SQL query (single read-only SELECT / WITH)</label>
+      <textarea id="sql" rows="14" spellcheck="false" placeholder="SELECT ... FROM lineitem WHERE ..."></textarea>
+      <div class="row" style="margin-top:8px">
+        <label for="sf" style="margin:0">Data scale factor</label>
+        <select id="sf"><option value="0.1">0.1</option><option value="1" selected>1</option></select>
+        <label for="wm" style="margin:0">work_mem</label>
+        <select id="wm"><option value="4096" selected>4 MB (C1_baseline)</option><option value="256">256 kB (C2_reduced_work_mem)</option></select>
+        <span class="mute">Used by the v1 model; match your database.</span>
+      </div>
+      <details id="planBox">
+        <summary>EXPLAIN plan (needed for the RQ1 v1 model): paste plain EXPLAIN (FORMAT JSON) output</summary>
+        <p class="mute">Run <code>EXPLAIN (FORMAT JSON) &lt;your query&gt;</code> (never ANALYZE) on a TPC-H database with jit off and paste the result. Only planner estimates are used.</p>
+        <textarea id="plan" rows="7" spellcheck="false" placeholder='[ { "Plan": { "Node Type": "Aggregate", "Total Cost": 24416.07, ... } } ]'></textarea>
+      </details>
+      <div class="row" style="margin-top:10px"><button class="go" id="run">Predict runtime</button><span class="mute">The query is never executed.</span></div>
+    </div>
+    <div class="card" id="result" aria-live="polite"><p class="mute">Enter a query to see its predicted runtime.</p></div>
+  </div>
+  <div class="card" id="faster">
+    <h2 style="margin-top:0">Make it faster</h2>
+    <div class="row">
+      <label for="slowMs" style="margin:0">Treat as time-consuming at</label>
+      <input class="num" id="slowMs" type="number" min="1" value="1000"> <span class="mute">ms predicted</span>
+      <span class="chip" id="slowBadge" style="display:none"></span>
+    </div>
+    <div id="hints" style="margin-top:8px"><p class="mute">Optimisation hints appear here for the query above (no key or database needed).</p></div>
+    <h3 style="margin-bottom:4px">Verified rewrite (gated pipeline)</h3>
+    <p class="mute" style="margin-top:0">Only for queries predicted to be time-consuming (your threshold above). One LLM rewrite is generated, then checked <b>before you see it</b>: valid SQL, same rows on the real data and on schema-valid variants (customers without orders, NULLs), and at least 9 of 11 paired timing runs more than 10% faster (the team's RQ2 rule, with its noise gate). A rewrite that fails any step is not shown. Needs a connected database and an LLM key.</p>
+    <div class="row">
+      <button class="sec" id="btnGate">Run the gated pipeline</button>
+      <label style="margin:0;font-weight:400"><input type="checkbox" id="gateForce"> run even if not flagged (not counted in the success rate)</label>
+      <span class="mute" id="gateNote"></span>
+    </div>
+    <div id="gateOut"></div>
+    <div id="gateStats" class="mute" style="margin-top:8px"></div>
+    <h3 style="margin-bottom:4px">Quick suggestion (no checks)</h3>
+    <div class="row" style="margin-top:8px">
+      <button class="sec" id="btnRewrite">Suggest a rewrite (LLM, unverified)</button>
+      <span class="mute" id="llmNote"></span>
+    </div>
+    <div id="rwOut"></div>
+    <h3 style="margin-bottom:4px">Hand off to the RQ2 pipeline</h3>
+    <div class="row">
+      <button class="sec" id="btnRq2">Check RQ2 hand-off</button>
+      <span class="mute">Builds the pipeline's <code>rq2-input-v1</code> file for this query, with provenance, and shows the team's recorded outcomes. Nothing is generated or deployed here.</span>
+    </div>
+    <div id="rq2Out"></div>
+  </div>
+</section>
+
+<section id="perf">
+  <div class="card"><h2 style="margin-top:0">How accurate is the small fallback predictor?</h2>
+    <p class="mute">(The RQ1 v1 model's accuracy is on the "RQ1 team results" tab.) Trained on the 220-case pilot dataset in this repository. Errors are out-of-fold <b>q-errors</b> (1.00 = perfect, 2.00 = off by a factor of two, either direction). The final models are refit on all cases; no number below is measured on rows the model trained on.</p>
+    <div id="perfTable"></div>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Why two rows per model?</h3>
+    <ul>
+      <li><b>Known TPC-H shape, new parameter values</b> (random 5-fold): the query looks like one the model trained on, e.g. Q1 with a different date. Optimistic by construction, because each template appears 10 times.</li>
+      <li><b>Unseen query shape</b> (leave-template-out, 11 folds): whole TPC-H templates are held out. This is the honest estimate for a new query and is what the error band uses when no known template matches.</li>
+    </ul>
+    <div id="trainInfo" class="mute"></div>
+  </div>
+</section>
+
+<section id="rq1">
+  <div class="card"><h2 style="margin-top:0">RQ1 results: predict runtime (full team study)</h2>
+    <p class="mute" id="rq1src"></p>
+    <div id="rq1Table"></div>
+    <h3>1-second high-runtime flag</h3><ul id="rq1cls"></ul>
+    <p class="mute" id="rq1note"></p>
+  </div>
+</section>
+
+<section id="rq2">
+  <div class="card"><h2 style="margin-top:0">RQ2: LLM rewrites, verified before they are recommended</h2>
+    <p class="mute" id="rq2src"></p>
+    <p id="rq2sum"></p>
+    <div id="rq2Table"></div>
+    <p class="mute">Recommended = the rewrite met the primary speed criterion with a verified-identical answer in all four environments (SF 0.1 / SF 1 × two memory settings). Rejected = changed the answer (NULL became 0) on a schema-valid fixture. SQL is never deployed automatically.</p>
+  </div>
+</section>
+
+<section id="about">
+  <div class="card"><h2 style="margin-top:0">Scope and limits (read before trusting a number)</h2>
+    <ul>
+      <li><b>Training data:</b> TPC-H-style queries, scale factor 0.1, PostgreSQL 16, one machine, warm cache, 220 cases (22 templates × 10 seeds).</li>
+      <li><b>Different data sizes, hardware or schemas</b> are extrapolation; unknown tables are flagged.</li>
+      <li>The prediction is a <b>typical (median-like) runtime</b>, not a worst case. The band shows the typical error from held-out data.</li>
+      <li>Only a single read-only <code>SELECT</code>/<code>WITH</code> is accepted (the repository's own safety validator). Nothing is executed.</li>
+      <li><b>Rewrites</b> are LLM suggestions, always unverified until you compare results on your data (or use the optional database check). The hints are rule-based advice, not guarantees.</li>
+      <li><b>Not offered:</b> a 10-second flag (not evaluable in v1) and any probability with a tuned threshold.</li>
+      <li><b>RQ1 v1 model:</b> when the server is started with the results ZIP, pasting a plain EXPLAIN plan uses the team's saved <code>reg_hgb_all</code> (files are SHA-256-checked against the manifest first). Without a plan, a small fallback model trained on the 220-case pilot data is used and labelled as such. The 1 s probability is shown at the predeclared 0.5 point, untuned.</li>
+      <li>Examples marked <b>[v1]</b> are real development cases; the hand-off models were refit on all development rows, so the green "measured" marker is illustrative, never an accuracy test. Accuracy figures come only from the saved out-of-fold results.</li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const fmtMs = (v) => v >= 1000 ? (v/1000).toFixed(2) + " s" : v >= 100 ? v.toFixed(0) + " ms" : v >= 10 ? v.toFixed(1) + " ms" : v.toFixed(2) + " ms";
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+let META = null, timer = null, seq = 0, measured = null, planAuto = true, lastPred = null, lastRewrite = null;
+
+document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("active", s.id === b.dataset.tab));
+}));
+
+function table(headers, rows, numCols = []) {
+  const t = el("table"), thead = el("thead"), tr = el("tr");
+  headers.forEach((h, i) => tr.appendChild(el("th", h, numCols.includes(i) ? "n" : "")));
+  thead.appendChild(tr); t.appendChild(thead);
+  const tb = el("tbody");
+  rows.forEach(r => { const row = el("tr"); r.forEach((c, i) => { const td = el("td", String(c.text ?? c), (numCols.includes(i) ? "n " : "") + (c.cls || "")); row.appendChild(td); }); tb.appendChild(row); });
+  t.appendChild(tb); return t;
+}
+
+function renderResult(r) {
+  const box = $("result"); box.replaceChildren();
+  if (!r.ok) { box.appendChild(el("div", r.error, "err")); return; }
+  const modeText = r.mode === "v1" ? "RQ1 v1 model reg_hgb_all (69 features: SQL text + EXPLAIN plan + scale factor + work_mem)"
+    : r.mode === "sql_plan" ? "Pilot demo model: SQL text + EXPLAIN plan estimates" : "Pilot demo model: SQL text only (small fallback, trained on 220 cases)";
+  box.appendChild(el("div", "Predicted typical runtime", "mute"));
+  if (r.predicted_ms === null) {
+    box.appendChild(el("div", "No estimate", "big"));
+    box.appendChild(el("div", r.withheld_reason, "mute"));
+    r.flags.forEach(f => { const d = el("div", undefined, "flag " + f.level); d.appendChild(el("b", f.level === "warn" ? "Out of scope / caution: " : "Note: ")); d.appendChild(document.createTextNode(f.message)); box.appendChild(d); });
+    return;
+  }
+  const big = el("div", fmtMs(r.predicted_ms), "big"); box.appendChild(big);
+  box.appendChild(el("div", modeText, "mute"));
+
+  // range bar on a log axis covering band_90 (and the measured value if known)
+  const pts = [r.band_90[0], r.band_90[1], r.predicted_ms].concat(measured ? [measured] : []);
+  const lo = Math.min(...pts) / 1.3, hi = Math.max(...pts) * 1.3, L = Math.log;
+  const pos = (v) => ((L(v) - L(lo)) / (L(hi) - L(lo)) * 100);
+  const sc = el("div", undefined, "scale");
+  sc.appendChild(el("div", undefined, "axis"));
+  const mk = (cls, a, b) => { const d = el("div", undefined, cls); d.style.left = pos(a) + "%"; if (b) d.style.width = (pos(b) - pos(a)) + "%"; sc.appendChild(d); return d; };
+  mk("b90", r.band_90[0], r.band_90[1]); mk("b50", r.band_50[0], r.band_50[1]); mk("pt", r.predicted_ms);
+  if (measured) { const m = mk("meas", measured); m.title = "measured in pilot"; }
+  box.appendChild(sc);
+  const tk = el("div", undefined, "ticks"); tk.appendChild(el("span", fmtMs(lo))); tk.appendChild(el("span", "log scale")); tk.appendChild(el("span", fmtMs(hi))); box.appendChild(tk);
+
+  const ctx = el("p", undefined, "mute");
+  ctx.textContent = `Typical error band: half of such queries land within ${fmtMs(r.band_50[0])} – ${fmtMs(r.band_50[1])} (dark), ` +
+    `nine in ten within ${fmtMs(r.band_90[0])} – ${fmtMs(r.band_90[1])} (light). ` +
+    (r.band_scheme === "v1_grouped_cv" ? "Bands use the saved RQ1 out-of-fold median and p90 q-error (whole query groups held out)." :
+     r.band_scheme === "known_template" ? "Known TPC-H shape: tighter band from within-template errors." : "Unseen shape: wider band from leave-template-out errors.");
+  box.appendChild(ctx);
+  if (measured) box.appendChild(el("p", `Green marker: measured median in the dataset = ${fmtMs(measured)} . This case was part of the training data, so it is shown for orientation only and no accuracy is computed from it.`, "mute"));
+
+  if (r.mode === "v1") {
+    const pr = r.prob_ge_1s;
+    const pb = el("div", undefined, "flag info");
+    pb.appendChild(el("b", `P(runtime ≥ 1 s) = ${(pr.p * 100).toFixed(1)}%  ·  at the 0.5 point: label ${pr.label_at_0_5}. `));
+    pb.appendChild(document.createTextNode(pr.note + " " + pr.caveat));
+    box.appendChild(pb);
+    const rows = r.other_models.map(m => [m.label, fmtMs(m.ms), m.median_q ? m.median_q.toFixed(2) : "–", m.p95_q ? m.p95_q.toFixed(2) : "–"]);
+    box.appendChild(el("div", "Other saved v1 regressors (same input)", "mute"));
+    box.appendChild(table(["Model", "Typical runtime", "Median q-err (CV)", "p95 q-err (CV)"], rows, [1, 2, 3]));
+    if (r.classifiers) {
+      box.appendChild(el("div", "Saved v1 classifiers: P(runtime ≥ 1 s), label at the 0.5 point", "mute"));
+      box.appendChild(table(["Model", "Probability", "Label"], r.classifiers.map(c => [c.label, (c.p * 100).toFixed(1) + "%", c.label_at_0_5]), [1, 2]));
+    }
+  }
+  const chips = el("div");
+  if (r.known_template) chips.appendChild(el("span", `Matches TPC-H template Q${String(r.known_template).padStart(2, "0")}`, "chip"));
+  Object.entries(r.tables_referenced || {}).forEach(([t, n]) => chips.appendChild(el("span", `${t} ×${n}`, "chip")));
+  box.appendChild(chips);
+  r.flags.forEach(f => { const d = el("div", undefined, "flag " + f.level); d.appendChild(el("b", f.level === "warn" ? "Out of scope / caution: " : "Note: ")); d.appendChild(document.createTextNode(f.message)); box.appendChild(d); });
+}
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return r.json();
+}
+const settings = () => ({ scale_factor: parseFloat($("sf").value), work_mem_kb: parseFloat($("wm").value) });
+
+async function predict() {
+  const sql = $("sql").value, my = ++seq;
+  if (!sql.trim()) { $("result").replaceChildren(el("p", "Enter a query to see its predicted runtime.", "mute")); lastPred = null; renderHints([]); return; }
+  $("run").disabled = true;
+  try {
+    if (META.capabilities.database.connected && planAuto) {   // live plain EXPLAIN (never ANALYZE)
+      const ex = await post("/api/explain", { sql, work_mem_kb: settings().work_mem_kb });
+      if (my !== seq) return;
+      if (ex.ok) { $("plan").value = JSON.stringify(ex.plan, null, 1); $("planBox").open = true; }
+      else $("plan").value = "";
+    }
+    const plan = $("plan").value;
+    const data = await post("/api/predict", { sql, plan, ...settings() });
+    if (my !== seq) return;
+    renderResult(data);
+    lastPred = data.ok ? data : null;
+    updateSlow();
+    const h = await post("/api/hints", { sql, plan });
+    if (my === seq) renderHints(h.hints || []);
+  } catch (e) { if (my === seq) renderResult({ ok: false, error: "Could not reach the server: " + e }); }
+  finally { $("run").disabled = false; }
+}
+
+function updateSlow() {
+  const b = $("slowBadge"), thr = parseFloat($("slowMs").value) || 1000;
+  if (lastPred && lastPred.predicted_ms !== null && lastPred.predicted_ms >= thr) {
+    b.style.display = ""; b.textContent = `Predicted ${fmtMs(lastPred.predicted_ms)}: time-consuming, a rewrite may help`;
+  } else b.style.display = "none";
+}
+$("slowMs").addEventListener("input", updateSlow);
+
+function renderHints(list) {
+  const box = $("hints"); box.replaceChildren();
+  if (!list.length) { box.appendChild(el("p", "No common slow patterns detected by the simple rules. That does not mean the query is optimal.", "mute")); return; }
+  list.forEach(h => { const d = el("div", undefined, "hint"); d.appendChild(el("span", h.severity.toUpperCase() + " ", "sev-" + h.severity)); d.appendChild(el("b", h.title + ": ")); d.appendChild(document.createTextNode(h.detail)); box.appendChild(d); });
+}
+
+async function suggestRewrite() {
+  const sql = $("sql").value; if (!sql.trim()) return;
+  const out = $("rwOut"); out.replaceChildren(el("p", "Asking the model…", "mute")); $("btnRewrite").disabled = true;
+  try {
+    const r = await post("/api/rewrite", { sql, plan: $("plan").value, predicted_ms: lastPred ? lastPred.predicted_ms : null });
+    out.replaceChildren();
+    if (!r.ok) { out.appendChild(el("div", r.error, "err")); return; }
+    lastRewrite = r.candidate_sql;
+    out.appendChild(el("div", r.banner, "banner"));
+    out.appendChild(el("p", `Suggested by ${r.provider} / ${r.model}. ` + (r.unchanged ? "The model returned the query unchanged (no safe improvement found)." : ""), "mute"));
+    const ta = el("textarea", undefined, "ro"); ta.rows = 10; ta.readOnly = true; ta.value = r.candidate_sql; ta.id = "rwSql"; out.appendChild(ta);
+    out.appendChild(el("p", "Why: " + r.explanation));
+    out.appendChild(el("p", "Possible differences: " + (r.risks || "not stated"), "mute"));
+    const row = el("div", undefined, "row");
+    const b1 = el("button", "Predict the rewrite's runtime", "sec"); b1.addEventListener("click", predictRewrite); row.appendChild(b1);
+    if (META.capabilities.database.connected) { const b2 = el("button", "Verify on the connected database", "sec"); b2.addEventListener("click", verifyRewrite); row.appendChild(b2); }
+    out.appendChild(row);
+    if (!META.capabilities.database.connected && META.v1.loaded) {
+      out.appendChild(el("p", "To predict the rewrite with the v1 model, paste its plain EXPLAIN (FORMAT JSON) below (otherwise the small fallback model is used):", "mute"));
+      const pt = el("textarea"); pt.rows = 4; pt.id = "rwPlan"; out.appendChild(pt);
+    }
+    out.appendChild(el("div", undefined, "")).id = "rwCompare";
+  } catch (e) { out.replaceChildren(el("div", "Request failed: " + e, "err")); }
+  finally { $("btnRewrite").disabled = false; }
+}
+$("btnRewrite").addEventListener("click", suggestRewrite);
+
+function fmtPct(x) { return x === null || x === undefined ? "n/a" : (x * 100).toFixed(0) + "%"; }
+function renderStats(st) {
+  const box = $("gateStats"); box.replaceChildren();
+  if (!st) return;
+  const t = st.flagged_attempts
+    ? `Rewrite success rate: ${fmtPct(st.success_rate)} (${st.recommended} of ${st.flagged_attempts} flagged attempts got a verified, genuinely faster rewrite; ${st.distinct_recommended} of ${st.distinct_flagged_queries} distinct queries). Outcomes: ${Object.entries(st.by_status).map(([k, v]) => k + " " + v).join(", ")}.`
+    : "Rewrite success rate: no flagged attempts yet.";
+  box.appendChild(el("span", t));
+  box.appendChild(el("span", ` (${st.definition})`));
+  if (st.funnel && st.flagged_attempts) {
+    box.appendChild(el("div", "Funnel: " + st.funnel.map(f => `${f.stage} ${f.count}`).join(" → "), "mute"));
+  }
+}
+async function loadStats() { try { renderStats(await (await fetch("/api/rewrite_stats")).json()); } catch (e) { /* optional */ } }
+
+async function runGate() {
+  const out = $("gateOut"); const sql = $("sql").value;
+  if (!sql.trim()) { out.replaceChildren(el("p", "Enter a query first.", "mute")); return; }
+  out.replaceChildren(el("p", "Running the pipeline: prediction, one LLM call, checks and 48 timed executions. This can take from seconds to a few minutes.", "mute"));
+  $("btnGate").disabled = true;
+  try {
+    const r = await post("/api/rewrite_pipeline", { sql, threshold_ms: parseFloat($("slowMs").value) || 1000, force: $("gateForce").checked, ...settings() });
+    out.replaceChildren();
+    if (!r.ok) { out.appendChild(el("div", r.error, "err")); return; }
+    const good = r.status === "RECOMMENDED";
+    out.appendChild(el("div", (good ? "RECOMMENDED: " : r.status + ": ") + r.reason, good ? "banner" : "err"));
+    out.appendChild(table(["Step", "Result", "Detail"], r.steps.map(s => [s.name, s.status, s.detail]), []));
+    if (r.predicted && r.predicted.original_ms !== null && r.predicted.original_ms !== undefined)
+      out.appendChild(el("p", `Predicted runtime (${r.predicted.model || r.predicted.mode}): original ${fmtMs(r.predicted.original_ms)}` + (r.predicted.rewrite_ms ? `, rewrite ${fmtMs(r.predicted.rewrite_ms)} (an estimate, not the decision basis).` : "."), "mute"));
+    if (good) {
+      out.appendChild(el("p", `Measured on this database: median original/rewrite ratio ${r.timing.median_ratio.toFixed(2)}×; ${r.timing.primary_wins} of 11 pairs more than 10% faster; noise check ${r.timing.aa_wins}/${r.timing.aa_reverse_wins} (blocks at 9).`));
+      const ta = el("textarea", undefined, "ro"); ta.rows = 9; ta.readOnly = true; ta.value = r.candidate_sql; out.appendChild(ta);
+      out.appendChild(el("p", `Why it should be cheaper (${r.provider} / ${r.model}): ${r.explanation}`));
+      out.appendChild(el("p", "Possible differences the model states: " + (r.risks || "not stated"), "mute"));
+    } else if (r.status !== "NOT_FLAGGED") {
+      out.appendChild(el("p", "The rewrite is not shown because it did not pass every check.", "mute"));
+    }
+    out.appendChild(el("p", r.limits, "mute"));
+    renderStats(r.stats);
+  } catch (e) { out.replaceChildren(el("div", "Request failed: " + e, "err")); }
+  finally { $("btnGate").disabled = false; }
+}
+$("btnGate").addEventListener("click", runGate);
+
+async function rq2Handoff() {
+  const out = $("rq2Out"); out.replaceChildren(el("p", "Checking…", "mute"));
+  const sql = $("sql").value; if (!sql.trim()) { out.replaceChildren(el("p", "Enter a query first.", "mute")); return; }
+  const thr = parseFloat($("slowMs").value) || 1000;
+  const flagged = !!(lastPred && lastPred.mode === "v1" && lastPred.predicted_ms !== null && lastPred.predicted_ms >= thr);
+  const r = await post("/api/rq2_export", { sql, flagged, mode: lastPred ? lastPred.mode : null, predicted_ms: lastPred ? lastPred.predicted_ms : null });
+  out.replaceChildren();
+  if (!r.ok) { out.appendChild(el("div", r.error || "Failed", "err")); return; }
+  if (!r.supported) {
+    out.appendChild(el("div", r.reason, "banner"));
+    out.appendChild(el("p", "Registered RQ2 shapes: " + r.registered_families.join(", ") + ".", "mute"));
+    return;
+  }
+  out.appendChild(el("p", `Matches the registered RQ2 shape "${r.family_name}" (parameters: ${JSON.stringify(r.parameters)}). Pipeline input check: ${r.input_status}.`));
+  out.appendChild(el("p", r.selection.method === "rq1"
+    ? `Selection recorded as RQ1: model ${r.selection.model_id}, prediction ${r.selection.prediction_id} (flagged because the v1 estimate reached ${fmtMs(thr)}).`
+    : "Selection recorded as manual (the v1 model did not flag this query, or no plan was used).", "mute"));
+  const ev = r.evidence;
+  out.appendChild(el("p", `Team's recorded RQ2 outcome for this shape: ${ev.recommended} of ${ev.total} queries recommended in all four environments, ${ev.rejected} rejected for changing the answer.`));
+  out.appendChild(table(["Study query", "Decision", "Median speed-up"], ev.queries.map(q => [q.query_id, q.decision, q.median_speedup ? q.median_speedup.toFixed(2) + "×" : "–"]), [2]));
+  const row = el("div", undefined, "row");
+  const dl = el("button", "Download selected_queries.json", "sec");
+  dl.addEventListener("click", () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(r.manifest, null, 2)], { type: "application/json" })); a.download = "selected_queries.json"; a.click(); });
+  row.appendChild(dl); out.appendChild(row);
+  out.appendChild(el("p", "Then, from the repository root: python -m rq2_pipeline validate --input selected_queries.json  (offline). A live run needs the team's benchmark database and a GROQ_API_KEY; see docs/rq2/RUN.md. " + r.note, "mute"));
+}
+$("btnRq2").addEventListener("click", rq2Handoff);
+
+async function predictRewrite() {
+  const box = $("rwCompare"); box.replaceChildren(el("p", "Predicting…", "mute"));
+  let plan = $("rwPlan") ? $("rwPlan").value : "";
+  if (META.capabilities.database.connected) { const ex = await post("/api/explain", { sql: lastRewrite, work_mem_kb: settings().work_mem_kb }); if (ex.ok) plan = JSON.stringify(ex.plan); else { box.replaceChildren(el("div", ex.error, "err")); return; } }
+  const r = await post("/api/predict", { sql: lastRewrite, plan, ...settings() });
+  box.replaceChildren();
+  if (!r.ok) { box.appendChild(el("div", r.error, "err")); return; }
+  if (r.predicted_ms === null || !lastPred || lastPred.predicted_ms === null) { box.appendChild(el("div", r.withheld_reason || "No estimate available for one of the queries.", "mute")); return; }
+  const sameModel = r.mode === lastPred.mode;
+  const ratio = lastPred.predicted_ms / r.predicted_ms;
+  box.appendChild(table(["", "Predicted typical runtime", "Model"], [
+    ["Original", fmtMs(lastPred.predicted_ms), lastPred.mode], ["Rewrite", fmtMs(r.predicted_ms), r.mode]], [1]));
+  box.appendChild(el("p", (sameModel ? `Predicted ratio original/rewrite: ${ratio.toFixed(2)}×. ` : "The two predictions use different models, so the ratio is not meaningful. ") +
+    "This is a model estimate, not a measurement; differences smaller than the model's error band (see above) are not evidence of a speed-up. Use the verify step for a real check.", "mute"));
+}
+
+async function verifyRewrite() {
+  const box = $("rwCompare"); box.replaceChildren(el("p", "Running both queries read-only (a few seconds)…", "mute"));
+  const r = await post("/api/verify", { original: $("sql").value, rewrite: lastRewrite, work_mem_kb: settings().work_mem_kb });
+  box.replaceChildren();
+  if (!r.ok) { box.appendChild(el("div", r.error, "err")); return; }
+  const bad = r.same_result === false;
+  const v = el("div", r.verdict, bad ? "err" : "banner"); box.appendChild(v);
+  box.appendChild(table(["", "Rows", "Median ms (measured)"], [["Original", r.row_counts[0], r.original_ms.toFixed(1)], ["Rewrite", r.row_counts[1], r.rewrite_ms.toFixed(1)]], [1, 2]));
+  box.appendChild(el("p", (bad ? "Measured time is shown for information only: a rewrite with a different result must not be used. " : `Measured ratio original/rewrite: ${r.speedup ? r.speedup.toFixed(2) : "n/a"}×. `) + r.note, "mute"));
+}
+
+function schedule() { measured = null; clearTimeout(timer); timer = setTimeout(predict, 500); }
+$("sql").addEventListener("input", () => { measured = null; $("rwOut").replaceChildren(); $("rq2Out").replaceChildren(); $("gateOut").replaceChildren(); schedule(); });
+$("plan").addEventListener("input", () => { planAuto = false; schedule(); });
+$("sf").addEventListener("change", predict); $("wm").addEventListener("change", predict);
+$("run").addEventListener("click", predict);
+$("example").addEventListener("change", async () => {
+  const idx = $("example").value; if (idx === "") return;
+  const ex = await (await fetch("/api/example?i=" + idx)).json();
+  $("sql").value = ex.sql; measured = ex.measured_ms || null;
+  planAuto = !ex.plan;
+  if (ex.plan) {
+    $("plan").value = JSON.stringify([ex.plan], null, 1); $("planBox").open = true;
+    $("sf").value = String(ex.scale_factor); $("wm").value = ex.configuration === "C2_reduced_work_mem" ? "256" : "4096";
+  } else { $("plan").value = ""; }
+  predict();
+});
+
+async function init() {
+  META = await (await fetch("/api/meta")).json();
+  META.examples.forEach((e) => { const o = el("option", e.label); o.value = e.i; $("example").appendChild(o); });
+  const llm = META.capabilities.llm;
+  $("llmNote").textContent = llm.available ? `Uses ${llm.provider} (${llm.model}); your SQL text is sent to that provider.` : "No LLM key set: start the server with GROQ_API_KEY to enable rewrites. Hints above still work.";
+  $("btnRewrite").disabled = !llm.available;
+  const gp = META.capabilities.gated_pipeline.ready;
+  $("btnGate").disabled = !gp;
+  $("gateNote").textContent = gp ? "" : "Needs: " + [META.capabilities.database.connected ? null : "a database (--database-url)", llm.available ? null : "an LLM key (GROQ_API_KEY)"].filter(Boolean).join(" and ") + ".";
+  loadStats();
+  const parts = [];
+  if (META.v1.loaded) parts.push(`RQ1 v1 models loaded · ${META.v1.models_hash_verified}/8 hashes verified`);
+  if (META.capabilities.database.connected) parts.push(`Database: PostgreSQL ${META.capabilities.database.server_version.split(" ")[0]}`);
+  if (parts.length) { const b = $("v1badge"); b.style.display = ""; b.textContent = parts.join(" · "); if (META.v1.env_warning) b.title = META.v1.env_warning; }
+  const ev = META.model.evaluation, rows = [];
+  const f = (x) => x.toFixed(2);
+  [["sql_only", "SQL text only (ExtraTrees)"], ["sql_plan", "SQL text + EXPLAIN (GradientBoosting)"]].forEach(([k, name]) => {
+    rows.push([name, "Known shape, new values", f(ev[k].random_5fold.median_q), "", f(ev[k].random_5fold.p90_q), f(ev[k].random_5fold.p95_q)]);
+    rows.push([name, "Unseen query shape", f(ev[k].leave_template_out_11fold.median_q), "", f(ev[k].leave_template_out_11fold.p90_q), f(ev[k].leave_template_out_11fold.p95_q)]);
+  });
+  const b1 = ev.baseline_train_median.leave_template_out_11fold, b2 = ev.baseline_cost_ols.leave_template_out_11fold;
+  rows.push(["Baseline: always predict the median", "Unseen query shape", f(b1.median_q), "", f(b1.p90_q), f(b1.p95_q)]);
+  rows.push(["Baseline: planner cost only (log-linear)", "Unseen query shape", f(b2.median_q), "", f(b2.p90_q), f(b2.p95_q)]);
+  $("perfTable").appendChild(table(["Model", "Evaluation", "Median q-error", "", "p90", "p95"], rows.map(r => [r[0], r[1], r[2], r[3], r[4], r[5]]), [2, 4, 5]));
+  const m = META.model;
+  $("trainInfo").textContent = `${m.n_cases} cases, ${m.n_templates} templates, scale factor ${m.scale_factor}. Observed runtimes ${m.runtime_ms_range[0].toFixed(1)}–${m.runtime_ms_range[1].toFixed(1)} ms. Model file SHA-256 verified at start-up: ${m.model_sha256.slice(0, 16)}… scikit-learn ${m.versions["scikit-learn"]}.`;
+
+  const q = META.rq1;
+  $("rq1src").textContent = q.source;
+  $("rq1Table").appendChild(table(["Model", "Role", "Median q-error", "p90", "p95"], q.regression.map(r => [r.model, r.role, r.median_q.toFixed(2), r.p90_q.toFixed(2), r.p95_q.toFixed(2)]), [2, 3, 4]));
+  q.classification_1s.forEach(t => $("rq1cls").appendChild(el("li", t)));
+  $("rq1note").textContent = q.note;
+
+  const r2 = await (await fetch("/api/rq2")).json();
+  $("rq2src").textContent = r2.source;
+  $("rq2sum").textContent = `${r2.recommended} of ${r2.total} rewrites recommended; ${r2.rejected} rejected for changing the answer.`;
+  $("rq2Table").appendChild(table(["Query", "Rewrite family", "Decision", "Median speed-up (timed cases)"],
+    r2.queries.map(x => [x.query_id, x.family, { text: x.decision, cls: x.decision === "RECOMMENDED" ? "rec" : x.decision.startsWith("REJECTED") ? "rej" : "" }, x.median_speedup ? x.median_speedup.toFixed(2) + "×" : "–"]), [3]));
+}
+init();
+</script>
+</body>
+</html>
