@@ -4,15 +4,14 @@ import re
 import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 
-from qcp_demo.server import make_handler
+from qcp_demo.server import BoundedServer, make_handler
 
 
 class Client:
     def __init__(self, app):
         self.app = app
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        self.srv = BoundedServer(("127.0.0.1", 0), make_handler(app))
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.port = self.srv.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"

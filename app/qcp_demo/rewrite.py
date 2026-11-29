@@ -107,7 +107,9 @@ def call_llm(system: str, user: str, *, opener: Callable = urllib.request.urlope
         raise RewriteError("Unexpected response shape from Groq") from None
 
 
-def parse_candidate(text: str) -> dict[str, str]:
+def parse_candidate(text: Any) -> dict[str, str]:
+    if not isinstance(text, str) or not text.strip():
+        raise RewriteError("The model returned no content")
     m = re.search(r"\{.*\}", text, re.S)
     if not m:
         raise RewriteError("The model did not return JSON")

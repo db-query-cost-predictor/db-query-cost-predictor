@@ -174,7 +174,7 @@ class Predictor:
         if plan_json is not None and str(plan_json).strip():
             try:
                 plan_feats = plan_features(parse_plan_json(plan_json))
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RecursionError, json.JSONDecodeError) as exc:
                 return {"ok": False, "error": f"EXPLAIN plan not usable: {exc}. Paste the output of EXPLAIN (FORMAT JSON) <query> (plain EXPLAIN, not ANALYZE)."}
         mode = "sql_plan" if plan_feats else "sql_only"
         if plan_feats:

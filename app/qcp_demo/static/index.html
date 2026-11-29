@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="qcp-token" content="__QCP_TOKEN__">
 <title>Database Query Cost Predictor</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#5b6577; --line:#d9dde5; --acc:#1f5fbf; --ok:#1b7f4b; --warn:#a85d00; --bad:#b3261e; --band:#cfe0f7; }
@@ -250,7 +251,8 @@ function renderResult(r) {
 }
 
 async function post(url, body) {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const token = (document.querySelector('meta[name="qcp-token"]') || {}).content || "";
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-QCP-Token": token }, body: JSON.stringify(body) });
   return r.json();
 }
 const settings = () => ({ scale_factor: parseFloat($("sf").value), work_mem_kb: parseFloat($("wm").value) });

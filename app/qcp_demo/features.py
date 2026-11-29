@@ -116,11 +116,35 @@ def _depth(node: dict[str, Any]) -> int:
     return 1 + (max(_depth(k) for k in kids) if kids else 0)
 
 
+MAX_PLAN_NODES, MAX_PLAN_DEPTH = 5000, 100
+
+
+def _check_plan_shape(root: Any) -> None:
+    """Bound the work and refuse malformed trees before any recursive feature code sees them."""
+    stack, nodes = [(root, 1)], 0
+    while stack:
+        node, depth = stack.pop()
+        if not isinstance(node, dict):
+            raise ValueError("a plan node is not an object")
+        nodes += 1
+        if nodes > MAX_PLAN_NODES or depth > MAX_PLAN_DEPTH:
+            raise ValueError(f"plan is too large or too deep (limit {MAX_PLAN_NODES} nodes, depth {MAX_PLAN_DEPTH})")
+        kids = node.get("Plans", [])
+        if kids is not None and not isinstance(kids, list):
+            raise ValueError("a plan node's Plans is not a list")
+        for k in kids or []:
+            stack.append((k, depth + 1))
+
+
 def parse_plan_json(text_or_obj: Any) -> dict[str, Any]:
-    obj = json.loads(text_or_obj) if isinstance(text_or_obj, (str, bytes)) else text_or_obj
-    doc = obj[0] if isinstance(obj, list) else obj
+    try:
+        obj = json.loads(text_or_obj) if isinstance(text_or_obj, (str, bytes)) else text_or_obj
+        doc = obj[0] if isinstance(obj, list) else obj
+    except IndexError:
+        raise ValueError("the EXPLAIN result is an empty list") from None
     if not isinstance(doc, dict) or not isinstance(doc.get("Plan"), dict):
         raise ValueError("expected EXPLAIN (FORMAT JSON) output containing a top-level 'Plan' object")
+    _check_plan_shape(doc["Plan"])
     return doc
 
 

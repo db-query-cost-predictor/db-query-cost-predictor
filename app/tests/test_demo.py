@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from qcp_demo import paths, reports  # noqa: E402
 from qcp_demo.features import PLAN_COLUMNS, parse_plan_json, plan_features, plan_structure, sql_only_features, unknown_relations  # noqa: E402
 from qcp_demo.model import IntegrityError, Predictor, load_pilot_rows, plan_features_from_row  # noqa: E402
@@ -111,16 +112,14 @@ def test_rq2_summary_matches_documented_counts():
 
 
 def test_http_api(predictor):
-    from qcp_demo.server import App, make_handler
-    app = App()
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    from http_helpers import Client
+    from qcp_demo.server import App
+    c = Client(App())
     try:
-        assert b"Query Cost Predictor" in urllib.request.urlopen(base + "/").read()
-        meta = json.load(urllib.request.urlopen(base + "/api/meta"))
+        assert b"Query Cost Predictor" in urllib.request.urlopen(c.base + "/").read()
+        meta = c.get("/api/meta")
         assert len(meta["examples"]) >= 22
-        req = urllib.request.Request(base + "/api/predict", data=json.dumps({"sql": "select count(*) from nation"}).encode(), headers={"Content-Type": "application/json"})
-        assert json.load(urllib.request.urlopen(req))["ok"] is True
+        r = c.post("/api/predict", {"sql": "select count(*) from nation"})
+        assert r["ok"] is True and r["prediction_id"].startswith("pred-")
     finally:
-        srv.shutdown()
+        c.close()

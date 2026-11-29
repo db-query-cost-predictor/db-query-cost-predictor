@@ -153,8 +153,10 @@ class V1Predictor:
             ln_cost = math.log(scalars["est_total_cost"])
             preds = {mid: float(self.models[mid].predict(self._vector(mid, row, ln_cost))[0]) for mid in REG_LABELS}
             probs = {mid: float(self.models[mid].predict_proba(self._vector(mid, row, ln_cost))[0, self.pos_idx[mid]]) for mid in CLF_LABELS}
+            if not (all(math.isfinite(v) for v in preds.values()) and all(math.isfinite(v) for v in probs.values())):
+                raise ValueError("the model produced a non-finite value; the input is outside what it can handle")
             prob = probs["clf_hgb_all"]
-        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RecursionError, json.JSONDecodeError) as exc:
             return {"ok": False, "error": f"Input not usable: {exc}. Paste the output of EXPLAIN (FORMAT JSON) <query> (plain EXPLAIN, not ANALYZE)."}
 
         if any(k.startswith("Actual") or k == "Execution Time" for k in json.dumps(doc)[:200000].replace('"', " ").split()):

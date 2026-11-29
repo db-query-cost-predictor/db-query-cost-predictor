@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 DB = os.environ.get("QCP_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DB, reason="set QCP_TEST_DATABASE_URL")
 
@@ -193,38 +194,32 @@ def test_fixture_builder_limits():
 
 
 def test_http_endpoints(live, predictor, tmp_path):
-    from qcp_demo.server import App, make_handler
+    from http_helpers import Client
+    from qcp_demo.server import App
     app = App(database_url=DB, runs_dir=str(tmp_path))
     app.llm_opener = llm(DATE_FAST)
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
-
-    def post(route, body):
-        return json.load(urllib.request.urlopen(urllib.request.Request(base + route, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})))
+    c = Client(app)
     try:
-        meta = json.load(urllib.request.urlopen(base + "/api/meta"))
+        meta = c.get("/api/meta")
         assert meta["capabilities"]["gated_pipeline"]["ready"] is True
-        r = post("/api/rewrite_pipeline", {"sql": DATE_ORIG, "threshold_ms": 0.0001, "work_mem_kb": 4096, "scale_factor": 0.1})
+        r = c.post("/api/rewrite_pipeline", {"sql": DATE_ORIG, "threshold_ms": 0.0001, "work_mem_kb": 4096, "scale_factor": 0.1})
         assert r["status"] == "RECOMMENDED" and r["stats"]["success_rate"] == 1.0
-        st = json.load(urllib.request.urlopen(base + "/api/rewrite_stats"))
+        st = c.get("/api/rewrite_stats")
         assert st["flagged_attempts"] == 1 and st["recommended"] == 1
-        assert post("/api/rewrite_pipeline", {"sql": "DELETE FROM orders"})["ok"] is False
+        assert c.post("/api/rewrite_pipeline", {"sql": "DELETE FROM orders"})["ok"] is False
     finally:
-        srv.shutdown()
+        c.close()
 
 
 def test_pipeline_unavailable_without_database_or_key(predictor, tmp_path, monkeypatch):
-    from qcp_demo.server import App, make_handler
-    app = App(runs_dir=str(tmp_path))
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    from http_helpers import Client
+    from qcp_demo.server import App
+    c = Client(App(runs_dir=str(tmp_path)))
     try:
-        r = json.load(urllib.request.urlopen(urllib.request.Request(base + "/api/rewrite_pipeline", data=b'{"sql":"select 1"}', headers={"Content-Type": "application/json"})))
+        r = c.post("/api/rewrite_pipeline", {"sql": "select 1"})
         assert r["ok"] is False and "database" in r["error"]
     finally:
-        srv.shutdown()
+        c.close()
 
 
 # ---------------------------------------------------------------- review findings R01, R09-R12, R16

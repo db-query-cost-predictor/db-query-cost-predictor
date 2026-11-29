@@ -33,9 +33,13 @@ def fake_llm(reply):
     return opener
 
 
+def make_client(app):
+    return TestClient(create_api(app), base_url="http://127.0.0.1", headers={"X-QCP-Token": app.token})
+
+
 @pytest.fixture()
 def client_nodb(tmp_path):
-    return TestClient(create_api(App(runs_dir=str(tmp_path))))
+    return make_client(App(runs_dir=str(tmp_path)))
 
 
 def test_health_and_docs(client_nodb):
@@ -93,7 +97,7 @@ def client_db(tmp_path, monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "gk-test")
     app = App(database_url=DB, runs_dir=str(tmp_path))
     app.llm_opener = fake_llm(DATE_FAST)
-    return app, TestClient(create_api(app))
+    return app, make_client(app)
 
 
 @pytest.mark.skipif(not DB, reason="set QCP_TEST_DATABASE_URL")

@@ -40,6 +40,11 @@ def advise(app, sql: str, *, work_mem_kb: int = 4096, scale_factor: float = 1.0,
             plan_obj = json.loads(plan) if isinstance(plan, (str, bytes)) else plan
         except ValueError:
             raise AdviceError(422, "plan is not valid JSON; supply the output of EXPLAIN (FORMAT JSON), not ANALYZE")
+        try:
+            from .features import parse_plan_json
+            parse_plan_json(plan_obj)  # shape and size bounds
+        except ValueError as exc:
+            raise AdviceError(422, f"plan is not usable: {exc}")
         plan_source = "provided"
     elif app.live is not None:
         try:

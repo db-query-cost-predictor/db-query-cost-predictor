@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from qcp_demo import hints, rewrite  # noqa: E402
 
 NOT_IN = "SELECT count(*) FROM customer c WHERE c.c_custkey NOT IN (SELECT o.o_custkey FROM orders o WHERE o.o_orderdate >= DATE '1994-04-13')"
@@ -82,27 +83,22 @@ def test_unchanged_rewrite_is_flagged(monkeypatch):
 
 def test_http_endpoints_without_database(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "gk")
-    from qcp_demo.server import App, make_handler
+    from http_helpers import Client
+    from qcp_demo.server import App
     app = App()
     app.llm_opener = fake_opener(json.dumps({"sql": "SELECT count(*) FROM customer", "explanation": "e", "risks": "r"}))
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{srv.server_address[1]}"
-
-    def post(route, body):
-        req = urllib.request.Request(base + route, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-        return json.load(urllib.request.urlopen(req))
+    c = Client(app)
     try:
-        meta = json.load(urllib.request.urlopen(base + "/api/meta"))
+        meta = c.get("/api/meta")
         assert meta["capabilities"]["llm"]["available"] and meta["capabilities"]["database"]["connected"] is False
         assert "gk" not in json.dumps(meta)
-        assert post("/api/hints", {"sql": NOT_IN})["hints"][0]["code"] == "not_in_subquery"
-        r = post("/api/rewrite", {"sql": NOT_IN})
+        assert c.post("/api/hints", {"sql": NOT_IN})["hints"][0]["code"] == "not_in_subquery"
+        r = c.post("/api/rewrite", {"sql": NOT_IN})
         assert r["ok"] and r["status"] == "UNVERIFIED" and r["hints"]
-        assert post("/api/explain", {"sql": NOT_IN})["ok"] is False  # no database connected
-        assert post("/api/verify", {"original": NOT_IN, "rewrite": "select 1"})["ok"] is False
+        assert c.post("/api/explain", {"sql": NOT_IN})["ok"] is False  # no database connected
+        assert c.post("/api/verify", {"original": NOT_IN, "rewrite": "select 1"})["ok"] is False
     finally:
-        srv.shutdown()
+        c.close()
 
 
 DB = os.environ.get("QCP_TEST_DATABASE_URL")
