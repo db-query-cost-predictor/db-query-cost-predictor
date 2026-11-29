@@ -124,7 +124,7 @@ def test_verified_rewrite_only_when_flagged_and_every_gate_passes(client_db):
     app, c = client_db
     ok = c.post("/advise", json={"sql": DATE_ORIG, "scale_factor": 0.1, "threshold_ms": 0.0001, "verify_rewrite": True}).json()
     rw = ok["rewrite"]
-    assert rw["status"] == "RECOMMENDED" and rw["rewritten_sql"] and rw["timing"]["primary_wins"] >= 9 and rw["banner"].startswith("UNVERIFIED")
+    assert rw["status"] == "RECOMMENDED" and rw["rewritten_sql"] and rw["timing"]["primary_wins"] >= 9 and rw["banner"].startswith("VERIFIED on this database")
     assert rw["funnel"][-1]["count"] == 1 and rw["success_rate"] == 1.0
     nf = c.post("/advise", json={"sql": DATE_ORIG, "scale_factor": 0.1, "threshold_ms": 10**9, "verify_rewrite": True}).json()
     assert nf["rewrite"]["status"] == "NOT_FLAGGED" and "rewritten_sql" not in nf["rewrite"]

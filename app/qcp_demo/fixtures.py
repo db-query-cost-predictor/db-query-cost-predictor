@@ -8,24 +8,29 @@ table hides that table for the rest of the query), so the database is never modi
   missing_matches : some customers have no orders, some suppliers have no line items. Only *child* rows are removed and the
                     remaining rows keep foreign-key integrity, so the variant is schema-valid.
   nulls           : NULLs injected into columns the schema declares nullable (never into NOT NULL columns, so the variant
-                    stays schema-valid). If no referenced column is nullable the variant is reported as not applicable.
+                    stays schema-valid). If no referenced column is nullable the variant is NOT_APPLICABLE.
 
-Scope: the eight TPC-H tables only. Anything else (other tables, schema-qualified names, user CTEs named like a table) makes
-the variant impossible, and the pipeline then reports INCONCLUSIVE rather than guessing.
+Supported grammar (anything else raises FixtureUnavailable and the pipeline reports INCONCLUSIVE; nothing is guessed):
+  one SELECT/WITH statement over the eight TPC-H tables referenced by their bare names. Not supported: other tables, schema-qualified
+  names, a user CTE named like a TPC-H table, WITH RECURSIVE. CTE column lists and leading comments are handled.
+Each variant reports whether it was APPLICABLE or NOT_APPLICABLE; "no variant applicable" is reported, never counted as a pass.
 """
 from __future__ import annotations
 
-import re
-
 from . import paths  # noqa: F401
 from .features import TPCH_TABLES, referenced_relations
-
-_QUALIFIED = re.compile(r"\bpublic\s*\.|\.\s*(?:" + "|".join(TPCH_TABLES) + r")\b", re.I)
-_WITH = re.compile(r"^\s*with\s+(recursive\s+)?", re.I)
+from query_cost_predictor.sqltext import SqlLexError, tokenize
 
 
 class FixtureUnavailable(RuntimeError):
     pass
+
+
+def _significant(sql: str):
+    try:
+        return [t for t in tokenize(sql) if t.kind not in ("ws", "comment")]
+    except SqlLexError as exc:
+        raise FixtureUnavailable(f"cannot tokenize the SQL: {exc}") from exc
 
 
 def tables_used(*queries: str) -> set[str]:
@@ -40,20 +45,34 @@ def tables_used(*queries: str) -> set[str]:
             used.add(r)
         if ctes & set(TPCH_TABLES):
             raise FixtureUnavailable("a CTE has the same name as a TPC-H table")
-        if _QUALIFIED.search(q):
-            raise FixtureUnavailable("schema-qualified table names cannot be shadowed")
+        toks = _significant(q)
+        for i, t in enumerate(toks):  # schema-qualified names, found on tokens so literals and comments cannot confuse it
+            if t.kind == "word" and t.value == "public" and i + 1 < len(toks) and toks[i + 1].text == ".":
+                raise FixtureUnavailable("schema-qualified table names cannot be shadowed")
+            if t.kind == "word" and t.value in TPCH_TABLES and i > 0 and toks[i - 1].text == "." and i >= 2 and toks[i - 2].kind in ("word", "qident"):
+                # "schema.table" is qualified; "alias.column" never has a table name after the dot unless a column is named like a table
+                raise FixtureUnavailable("schema-qualified table names cannot be shadowed")
     return used
 
 
 def _wrap(sql: str, shadows: list[str]) -> str:
+    """Insert the shadowing CTEs at the right place, skipping leading whitespace and comments."""
     if not shadows:
         return sql
-    m = _WITH.match(sql)
+    toks = tokenize(sql)
+    offset, first = 0, None
+    for t in toks:
+        if t.kind not in ("ws", "comment"):
+            first = t
+            break
+        offset += len(t.text)
     body = ", ".join(shadows)
-    if m and m.group(1):
-        raise FixtureUnavailable("WITH RECURSIVE cannot be combined with table shadowing")
-    if m:
-        return f"WITH {m.group(1) or ''}{body}, " + sql[m.end():]
+    if first is not None and first.kind == "word" and first.value == "with":
+        after = offset + len(first.text)
+        rest = [t for t in toks if t.kind not in ("ws", "comment")]
+        if len(rest) > 1 and rest[1].kind == "word" and rest[1].value == "recursive":
+            raise FixtureUnavailable("WITH RECURSIVE cannot be combined with table shadowing")
+        return sql[:after] + f" {body}," + sql[after:]
     return f"WITH {body} " + sql
 
 
@@ -77,20 +96,22 @@ def null_shadows(used: set[str], columns: dict[str, list[tuple[str, bool]]]) -> 
         if not any(nullable for _, nullable in cols):
             continue
         select = ", ".join(
-            f"CASE WHEN abs(hashtext({c}::text)) % 11 = 0 THEN NULL ELSE {c} END AS {c}" if nullable else c
+            f"CASE WHEN abs(hashtext({c}::text)::bigint) % 11 = 0 THEN NULL ELSE {c} END AS {c}" if nullable else c
             for c, nullable in cols)
         sh.append(f"{t} AS (SELECT {select} FROM {t})")
     return sh
 
 
 def build_variants(original: str, candidate: str, columns: dict[str, list[tuple[str, bool]]]) -> list[dict[str, str | None]]:
-    """Return [{name, original, candidate, note}] (sql None when the variant does not change anything)."""
+    """[{name, status APPLICABLE|NOT_APPLICABLE, original, candidate, note}] (sql None when the variant changes nothing)."""
     used = tables_used(original, candidate)
     out: list[dict[str, str | None]] = []
     mm = missing_matches_shadows(used)
-    out.append({"name": "missing_matches", "original": _wrap(original, mm) if mm else None, "candidate": _wrap(candidate, mm) if mm else None,
-                "note": "customers without orders, suppliers without line items" if mm else "not applicable: no orders/lineitem in the query"})
+    out.append({"name": "missing_matches", "status": "APPLICABLE" if mm else "NOT_APPLICABLE",
+                "original": _wrap(original, mm) if mm else None, "candidate": _wrap(candidate, mm) if mm else None,
+                "note": "customers without orders, suppliers without line items" if mm else "no orders/lineitem in the query"})
     nl = null_shadows(used, columns)
-    out.append({"name": "nulls", "original": _wrap(original, nl) if nl else None, "candidate": _wrap(candidate, nl) if nl else None,
-                "note": "NULLs in nullable columns" if nl else "not applicable: every referenced column is declared NOT NULL"})
+    out.append({"name": "nulls", "status": "APPLICABLE" if nl else "NOT_APPLICABLE",
+                "original": _wrap(original, nl) if nl else None, "candidate": _wrap(candidate, nl) if nl else None,
+                "note": "NULLs in nullable columns" if nl else "every referenced column is declared NOT NULL"})
     return out

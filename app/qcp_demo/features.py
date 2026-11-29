@@ -39,8 +39,19 @@ def referenced_relations(sql: str) -> tuple[list[str], set[str]]:
             j = i + 1
             while j < len(toks) and toks[j].kind == "word" and toks[j].value in ("not", "materialized"):
                 j += 1
-            if j < len(toks) and toks[j].text == "(" and i > 0 and toks[i - 1].kind in ("word", "qident"):
-                ctes.add(toks[i - 1].value.lower())
+            if j < len(toks) and toks[j].text == "(" and i > 0:
+                prev = toks[i - 1]
+                if prev.kind in ("word", "qident"):
+                    ctes.add(prev.value.lower())
+                elif prev.text == ")":  # name(col, col) AS (...): find the matching "(" and take the word before it
+                    depth, k = 0, i - 1
+                    while k >= 0:
+                        depth += 1 if toks[k].text == ")" else -1 if toks[k].text == "(" else 0
+                        if depth == 0:
+                            break
+                        k -= 1
+                    if k > 0 and toks[k - 1].kind in ("word", "qident"):
+                        ctes.add(toks[k - 1].value.lower())
     rels: list[str] = []
     depth_in_from: list[int] = []  # paren depths where a FROM list is active
     depth = 0

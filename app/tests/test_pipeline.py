@@ -114,7 +114,7 @@ def test_unsafe_original_is_rejected_before_anything_runs(live, predictor, tmp_p
 def test_genuinely_faster_rewrite_is_recommended_and_only_then_exposed(live, predictor, tmp_path):
     r = go(live, predictor, tmp_path, DATE_ORIG, DATE_FAST)
     assert r["status"] == "RECOMMENDED", r["steps"]
-    assert r["candidate_sql"] == pipeline.validate_read_only_sql(DATE_FAST).sql and r["explanation"] and r["banner"].startswith("UNVERIFIED")
+    assert r["candidate_sql"] == pipeline.validate_read_only_sql(DATE_FAST).sql and r["explanation"] and r["banner"].startswith("VERIFIED on this database")
     t = r["timing"]
     assert t["primary_wins"] >= 9 and t["aa_wins"] < 9 and t["aa_reverse_wins"] < 9 and len(t["pairs"]) == 11 and t["median_ratio"] > 1.1
     assert [s["status"] for s in r["steps"]][-1] == "PASSED"
@@ -139,7 +139,7 @@ def test_success_rate_is_recommended_over_flagged(live, predictor, tmp_path):
 def test_forced_run_on_unflagged_query_is_logged_but_not_counted(live, predictor, tmp_path):
     log = AttemptLog(tmp_path)
     go(live, predictor, tmp_path, DATE_ORIG, DATE_FAST, threshold=10**9, force=True, log=log)
-    assert log.stats()["flagged_attempts"] == 0 and len(log.read()) == 1
+    assert log.stats()["flagged_attempts"] == 0 and len(log.attempts()) == 1
 
 
 def _pairs(n, a, b):
@@ -225,3 +225,121 @@ def test_pipeline_unavailable_without_database_or_key(predictor, tmp_path, monke
         assert r["ok"] is False and "database" in r["error"]
     finally:
         srv.shutdown()
+
+
+# ---------------------------------------------------------------- review findings R01, R09-R12, R16
+ORDERED = "SELECT n_nationkey, n_name FROM nation ORDER BY n_nationkey"
+ORDERED_DESC = "SELECT n_nationkey, n_name FROM nation ORDER BY n_nationkey DESC"
+TOPK = "SELECT o_orderkey FROM orders ORDER BY o_orderkey LIMIT 5"
+TOPK_OTHER = "SELECT o_orderkey FROM orders ORDER BY o_orderkey DESC LIMIT 5"
+
+
+@pytest.mark.parametrize("orig,reply,name", [
+    (ORDERED, ORDERED_DESC, "reversed required order"),
+    (TOPK, TOPK_OTHER, "changed top-k membership"),
+    ("SELECT count(*) AS n FROM nation", 'SELECT count(*) AS "N" FROM nation WHERE n_nationkey >= 0', "output name case"),
+    ("SELECT count(*) AS n FROM nation", "SELECT count(*)::int AS n FROM nation WHERE n_nationkey >= 0", "output type changed"),
+    ("SELECT n_nationkey FROM nation", "SELECT n_nationkey, n_name FROM nation WHERE n_nationkey >= 0", "extra column"),
+])
+def test_changed_answers_never_reach_timing(live, predictor, tmp_path, orig, reply, name):
+    r = go(live, predictor, tmp_path, orig, reply)
+    assert r["status"] == "NOT_EQUIVALENT", (name, r["steps"])
+    assert "timing" not in r and "candidate_sql" not in r
+
+
+def test_original_outside_the_supported_scope_is_never_sent_to_the_provider(live, predictor, tmp_path):
+    calls = []
+    unflagged = go(live, predictor, tmp_path, "SELECT count(*) FROM pg_class", DATE_FAST, calls=calls)   # no estimate for unknown tables: not flagged
+    assert unflagged["status"] == "NOT_FLAGGED" and calls == []
+    r = go(live, predictor, tmp_path, "SELECT count(*) FROM pg_class", DATE_FAST, calls=calls, force=True)   # even when forced, the scope check comes first
+    assert r["status"] == "PRECONDITION_FAILED" and calls == []
+
+
+def test_fixture_gate_is_inconclusive_when_no_variant_applies(live, predictor, tmp_path, monkeypatch):
+    from qcp_demo import live as live_mod
+    monkeypatch.setattr(live_mod.Session, "columns", lambda self, tables: {t: [("c", False)] for t in tables})   # an all-NOT-NULL schema
+    r = go(live, predictor, tmp_path, "SELECT count(*) AS n FROM nation", "SELECT count(*) AS n FROM nation WHERE n_nationkey >= 0")
+    assert r["status"] == "INCONCLUSIVE" and "candidate_sql" not in r
+    detail = {s["name"]: s["detail"] for s in r["steps"]}["Schema-valid variants"]
+    assert "0 of 2 variants ran" in detail and "no data variant applies" in detail
+
+
+def test_an_unexpected_failure_after_flagging_is_still_recorded(live, predictor, tmp_path):
+    log = AttemptLog(tmp_path)
+
+    def boom(q, h, pl, ms):
+        raise RuntimeError("provider exploded")
+    r = pipeline.run(DATE_ORIG, live=live, log=log, hints_for=hints_mod.hints_for, threshold_ms=0.0001, work_mem_kb=4096,
+                     suggest=boom, predict=lambda q, pl: predictor.predict(q, pl))
+    assert r["status"] == "ERROR" and "candidate_sql" not in r
+    st = log.stats()
+    assert st["flagged_attempts"] == 1 and st["by_status"] == {"ERROR": 1} and st["success_rate"] == 0.0
+
+
+def test_provider_returning_null_content_is_a_counted_failure(live, predictor, tmp_path, monkeypatch):
+    class Null(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    opener = lambda req, timeout=0: Null(json.dumps({"choices": [{"message": {"content": None}}]}).encode())  # noqa: E731
+    log = AttemptLog(tmp_path)
+    r = pipeline.run(DATE_ORIG, live=live, log=log, hints_for=hints_mod.hints_for, threshold_ms=0.0001, work_mem_kb=4096,
+                     suggest=lambda q, h, pl, ms: rewrite.suggest(q, h, pl, ms, opener=opener), predict=lambda q, pl: predictor.predict(q, pl))
+    assert r["status"] in {"GENERATION_FAILED", "ERROR"} and log.stats()["flagged_attempts"] == 1
+
+
+def test_log_that_cannot_be_written_stops_the_run_before_any_work(live, predictor, tmp_path):
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("x")
+    calls = []
+    r = go(live, predictor, tmp_path, DATE_ORIG, DATE_FAST, calls=calls, log=AttemptLog(blocker))
+    assert r["ok"] is False and "attempt log" in r["error"] and calls == []
+
+
+def test_a_flagged_attempt_that_never_finished_counts_as_interrupted(tmp_path):
+    log = AttemptLog(tmp_path)
+    log.append("a1", "started", {"sql_sha256": "h1"})
+    log.append("a1", "flagged", {"flagged": True, "predictor": "v1"})           # process died here
+    log.append("a2", "started", {"sql_sha256": "h2"})
+    log.append("a2", "flagged", {"flagged": True, "predictor": "v1"})
+    log.append("a2", "terminal", {"status": "RECOMMENDED", "passed": ["Safety check"]})
+    (tmp_path / "attempts.jsonl").open("a").write('{"torn": ')                  # a torn last line must not break reporting
+    st = log.stats()
+    assert st["flagged_attempts"] == 2 and st["interrupted"] == 1 and st["recommended"] == 1 and st["success_rate"] == 0.5
+    assert st["by_predictor"] == {"v1": {"flagged": 2, "recommended": 1}}
+
+
+def test_the_logged_evidence_replays_to_the_same_decision(live, predictor, tmp_path):
+    from qcp_demo.attempts import replay_decision
+    log = AttemptLog(tmp_path)
+    r = go(live, predictor, tmp_path, DATE_ORIG, DATE_FAST, log=log)
+    assert r["status"] == "RECOMMENDED"
+    rec = log.attempts()[r["attempt_id"]]
+    ev = rec["timing_evidence"]
+    assert len(ev["aa"]) == 11 and len(ev["ab"]) == 11 and all(isinstance(x, int) for p in ev["ab"] for x in p[:2])
+    assert replay_decision(rec).recommended is True
+    assert rec["snapshot"] and rec["isolation"] == "REPEATABLE READ, READ ONLY" and rec["database"]["role"] == "qcp_bench_reader" and rec["protocol"]["pairs"] == 11
+    assert rec["passed"][-1] == "Cheaper (11 A/A + 11 A/B pairs)" or "Schema-valid variants" in rec["passed"]
+
+
+def test_noisy_aa_stops_before_any_ab_timing(live, predictor, tmp_path, monkeypatch):
+    calls = []
+
+    def measure(*a):
+        calls.append(1)
+        return _pairs(11, 1000, 400)
+    monkeypatch.setattr(pipeline, "_measure", measure)
+    assert go(live, predictor, tmp_path, DATE_ORIG, DATE_FAST)["status"] == "AA_BLOCKED" and len(calls) == 1
+
+
+def test_overall_time_budget_is_enforced(live, predictor, tmp_path):
+    log = AttemptLog(tmp_path)
+    r = pipeline.run(DATE_ORIG, live=live, log=log, hints_for=hints_mod.hints_for, threshold_ms=0.0001, work_mem_kb=4096, budget_s=0,
+                     suggest=lambda q, h, pl, ms: rewrite.suggest(q, h, pl, ms, opener=llm(DATE_FAST)), predict=lambda q, pl: predictor.predict(q, pl))
+    assert r["status"] == "INCONCLUSIVE" and "time budget" in r["reason"]
+
+
+def test_busy_result_has_the_full_shape_and_does_not_touch_the_provider(live, predictor, tmp_path):
+    calls = []
+    with live.timed_run():
+        r = go(live, predictor, tmp_path, DATE_ORIG, DATE_FAST, calls=calls)
+    assert r["status"] == "BUSY" and calls == [] and {"stats", "limits", "steps", "reason", "recommended"} <= set(r)

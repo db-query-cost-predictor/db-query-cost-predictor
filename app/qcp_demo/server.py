@@ -43,6 +43,12 @@ class App:
             return self.v1.predict(sql, plan, scale_factor, work_mem_kb)
         return self.predictor.predict(sql, plan)
 
+    def provenance(self) -> dict:
+        """Identity of the prediction model, recorded with every rewrite attempt."""
+        if self.v1 is not None:
+            return {"predictor": "v1", "model": "reg_hgb_all", "run_id": self.v1.manifest["run_id"]}
+        return {"predictor": "pilot fallback", "model": "pilot_models", "model_sha256": self.predictor.meta.get("model_sha256")}
+
     def example_list(self) -> list[dict]:
         return [{"i": i, "label": ("[v1] " if e["kind"] == "v1" else "") + e["label"], "kind": e["kind"]} for i, e in enumerate(self.examples)]
 
@@ -168,7 +174,7 @@ def make_handler(app: App):
                         suggest=lambda q, h, pl, ms: rewrite_mod.suggest(q, h, pl, ms, **kw),
                         predict=lambda q, pl: app.predict_for(q, pl, sf, wmk),
                         threshold_ms=float(body.get("threshold_ms") or 1000), force=bool(body.get("force")),
-                        work_mem_kb=wmk, model_label="RQ1 v1 reg_hgb_all" if app.v1 is not None else "small fallback model")
+                        work_mem_kb=wmk, model_label="RQ1 v1 reg_hgb_all" if app.v1 is not None else "small fallback model", provenance=app.provenance())
                     return self._json(200, out)
                 if route == "/api/rewrite":
                     hs = hints_mod.hints_for(sql, plan_obj)

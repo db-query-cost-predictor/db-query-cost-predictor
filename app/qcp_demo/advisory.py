@@ -13,7 +13,7 @@ import json
 from typing import Any
 
 from . import hints as hints_mod, paths, rewrite as rewrite_mod  # noqa: F401
-from .live import LiveError
+from .live import LiveBusy, LiveError
 from query_cost_predictor.safety import SqlSafetyError, validate_read_only_sql
 
 DISCLAIMER = ("Advisory estimate for TPC-H-style queries on PostgreSQL 16 (scale factors 0.1 and 1). It is a typical (median-like) runtime with an "
@@ -45,6 +45,8 @@ def advise(app, sql: str, *, work_mem_kb: int = 4096, scale_factor: float = 1.0,
         try:
             with app.live.session(work_mem_kb) as s:
                 plan_obj = s.plan(norm)  # plain EXPLAIN (FORMAT JSON): plans, never executes
+        except LiveBusy as exc:
+            raise AdviceError(409, str(exc))
         except LiveError as exc:
             raise AdviceError(422, f"The database could not plan this query: {exc}")
         plan_source = "database"
@@ -96,9 +98,11 @@ def _rewrite(app, sql: str, work_mem_kb: int, scale_factor: float, threshold_ms:
         suggest=lambda q, h, pl, ms: rewrite_mod.suggest(q, h, pl, ms, **kw),
         predict=lambda q, pl: app.predict_for(q, pl, scale_factor, work_mem_kb),
         threshold_ms=threshold_ms, force=False, work_mem_kb=work_mem_kb,
-        model_label="RQ1 v1 reg_hgb_all" if app.v1 is not None else "small fallback model")
+        model_label="RQ1 v1 reg_hgb_all" if app.v1 is not None else "small fallback model", provenance=app.provenance())
     if not out.get("ok"):
         raise AdviceError(422, out.get("error", "rewrite pipeline failed"))
+    if out["status"] == "BUSY":
+        raise AdviceError(409, out["reason"])
     res = {"status": out["status"], "reason": out["reason"], "steps": out["steps"], "funnel": out["stats"].get("funnel"),
            "success_rate": out["stats"].get("success_rate"), "limits": out["limits"]}
     if out["status"] == "RECOMMENDED":  # a rewrite is exposed only when every gate passed
