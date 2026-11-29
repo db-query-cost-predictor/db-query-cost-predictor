@@ -77,6 +77,18 @@ python -m qcp_demo.server --v1-results ~/qcp/results --dataset ~/qcp/dataset --d
 The database/LLM tests: `QCP_TEST_DATABASE_URL="host=... dbname=tpch" python -m pytest tests -q` (LLM calls are tested with a fake transport;
 no live provider call is made by the tests).
 
+## Advisory API (FastAPI)
+
+```bash
+pip install -r requirements-api.txt
+python -m qcp_demo.api --port 8000 --v1-results <results> --database-url "host=... dbname=tpch ..."
+curl -s localhost:8000/advise -H 'Content-Type: application/json' -d '{"sql": "SELECT count(*) FROM orders WHERE o_orderdate >= DATE '"'"'1995-01-01'"'"'", "threshold_ms": 1000}'
+```
+
+`POST /advise` accepts one read-only SELECT/WITH (422 otherwise), calls plain `EXPLAIN` on the connected database (or uses a plan you supply), and returns the estimate
+(typical runtime, 50/90% bands, P(>= 1 s) at the untuned 0.5 point), a warning (`OK` / `SLOW` / `NO_ESTIMATE`, plus out-of-scope notes), hints, and, only with
+`"verify_rewrite": true`, the result of the gated pipeline below. `GET /health`, `GET /rewrite/stats`, interactive docs at `/docs`. See [docs/backend_app.md](../docs/backend_app.md).
+
 ## Gated rewrite pipeline ("Verified rewrite" in the Make it faster panel)
 
 A rewrite is shown **only after every gate has passed**; a rejected rewrite is never displayed. Needs `--database-url` (TPC-H schema) and an LLM key.
