@@ -97,9 +97,14 @@ def train() -> dict[str, Any]:
             "band_new_shape": {"q50": float(np.quantile(qg, .5)), "q90": float(np.quantile(qg, .9))},
         }
         models[mode] = _make(mode).fit(X, y)
+    # Constant baseline: each held-out template group is scored against the median of the *other* groups only,
+    # so no held-out label influences its own prediction. The all-data median is kept for serving only.
+    oof_const = np.empty_like(y)
+    for tr, te in GroupKFold(11).split(y, y, groups):
+        oof_const[te] = float(np.median(y[tr]))
     const = float(np.median(y))
     report["baseline_train_median"] = {
-        "leave_template_out_11fold": _summ(_qerr(np.full_like(y, const), y)), "median_ms": math.exp(const)}
+        "leave_template_out_11fold": _summ(_qerr(oof_const, y)), "median_ms": math.exp(const)}
     # Planner-cost-only baseline (ln cost -> ln ms), the pilot-scale analogue of the project's cost baseline.
     from sklearn.linear_model import LinearRegression
     Xc = np.array([[f["est_total_cost_ln"]] for f in feats])

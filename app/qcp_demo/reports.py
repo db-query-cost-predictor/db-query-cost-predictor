@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import statistics
 import json
 from collections import OrderedDict, defaultdict
 from pathlib import Path
@@ -36,7 +37,8 @@ def rq2_summary() -> dict:
     queries = []
     for qid, cases in by_q.items():
         statuses = [c["status"] for c in cases]
-        if all(s == "MEETS_PRIMARY_CRITERION" for s in statuses) and len(cases) == 4:
+        envs = {(c.get("database"), c.get("configuration")) for c in cases}
+        if all(s == "MEETS_PRIMARY_CRITERION" for s in statuses) and len(cases) == 4 and len(envs) == 4:
             decision = "RECOMMENDED"
         elif any(s == "FIXTURE_REJECTED" for s in statuses):
             decision = "REJECTED (changes the answer)"
@@ -49,7 +51,7 @@ def rq2_summary() -> dict:
         queries.append({
             "query_id": qid, "family": cases[0]["query_type"], "decision": decision,
             "case_statuses": dict(defaultdict(int, {s: statuses.count(s) for s in set(statuses)})),
-            "median_speedup": sorted(speed)[len(speed) // 2] if speed else None,
+            "median_speedup": statistics.median(speed) if speed else None,
         })
     return {
         "source": "docs/rq2/results.csv (frozen RQ2 study; 15 queries x 4 environments = 60 cases). The app only displays these recorded decisions; it never deploys SQL.",
