@@ -1,7 +1,7 @@
 """Read-only FastAPI advisory endpoint (the plan's "later" backend deliverable).
 
     pip install -r requirements-api.txt
-    python -m qcp_demo.api --port 8000 --v1-results <results> --database-url "host=... dbname=tpch ..."
+    python -m qcp_demo.api --port 8001 --v1-results <results> --database-url "host=... dbname=tpch ..."
 
 POST /advise   {"sql": "...", "threshold_ms": 1000, "verify_rewrite": false}
     -> estimate (typical runtime + error band + P(>=1 s) with the untuned 0.5 point), warning, hints, optional verified rewrite

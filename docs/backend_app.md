@@ -8,7 +8,7 @@ project plan to what `app/` implements, and to the test that evidences each item
 | Surface | What it does |
 |---|---|
 | Browser UI (`python -m qcp_demo.server`) | Type or paste a query; typical runtime with error band, P(>= 1 s) at the fixed 0.5 point, scope warnings, hints, gated rewrite, RQ2 hand-off. |
-| **Advisory API** (`python -m qcp_demo.api`, FastAPI) | `POST /advise`: accepts one read-only SQL statement, calls **plain `EXPLAIN`**, returns an estimate with a warning, and optionally calls the rewrite verifier. `GET /health`, `GET /rewrite/stats`, OpenAPI docs at `/docs`. |
+| **Advisory API** (`python -m qcp_demo.api`, FastAPI) | `POST /advise`: accepts one read-only SQL statement, calls **plain `EXPLAIN`**, returns an estimate with a warning, and optionally calls the rewrite verifier. `GET /health`, `GET /rewrite/stats`, OpenAPI docs at `/docs`; token-protected, default port 8001. |
 | Library (`qcp_demo.v1`, `.advisory`, `.pipeline`, `.rq2_handoff`) | The same logic without a web framework. |
 
 ## Acceptance (team_handoff.md, Backend/reporting owner)
@@ -47,6 +47,8 @@ includes a rewrite that agrees on the data but changes NULL to 0, the exact fail
 * The success rate describes the runs made with that installation; it is not a study-scale evaluation and does not replace [rq2/RESULTS.md](rq2/RESULTS.md).
 * The v1 models need a plan from a TPC-H-schema database; without one the app uses a small fallback model trained on the pilot data (labelled as such, with its own
   out-of-fold errors).
+* The HTTP surfaces accept requests only from loopback with the per-session token, Host/Origin checks and bounded bodies; the database role must be read-only and non-admin.
+* Equivalence means exact agreement of column names, types and values (ordered when the original has a top-level `ORDER BY`) on one repeatable-read snapshot.
 * Only `SELECT`/`WITH` is accepted. The estimate executes nothing. `verify_rewrite` and the gated pipeline execute the original and the candidate, read-only, on the
   connected database.
 * Validated on Linux and macOS. The Windows start path has not been exercised.
@@ -54,7 +56,7 @@ includes a rewrite that agrees on the data but changes NULL to 0, the exact fail
 ## Running the tests
 
 ```bash
-python -m pytest app/tests -q          # 25 pass, the rest skip without the assets below
+python -m pytest app/tests -q          # the database, RQ1 v1 and API tests skip without the assets below
 QCP_V1_RESULTS=<results> QCP_DATASET=<dataset> QCP_TEST_DATABASE_URL="host=... dbname=tpch ..." python -m pytest app/tests -q
 ```
 

@@ -1,6 +1,6 @@
+# Python 3.11 or later (matches the project's runtime).
 numpy>=1.26
-scikit-learn==1.9.1
+scikit-learn==1.9.1   # the saved RQ1 v1 models were written with this exact version; a different one is refused
 joblib==1.6.0
+psycopg[binary]>=3.2,<3.3   # live EXPLAIN, verification and the rewrite pipeline (same pin as the project)
 pytest>=8.0
-# optional, only for --database-url (live EXPLAIN / verify):
-# psycopg[binary]>=3.2
