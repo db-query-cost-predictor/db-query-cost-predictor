@@ -157,6 +157,7 @@ prove it. See [docs/rq2_verification_protocol.md](docs/rq2_verification_protocol
 
 ```text
 .
+├── app/                       Backend application: v1 model integration, advisory API, browser UI (docs/backend_app.md)
 ├── POSTER_RUNBOOK.md          Step-by-step reproduction of the poster evidence
 ├── pyproject.toml             Package metadata, dependencies, `qcp` entry point, pytest settings
 ├── docker-compose.yml         PostgreSQL 16 bench-db and evidence-db (127.0.0.1 only) and TPC-H tools

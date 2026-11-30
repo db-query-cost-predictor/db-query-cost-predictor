@@ -1,0 +1,7 @@
+[
+  {"label": "Simple filtered aggregate (custom)", "sql": "SELECT l_returnflag, count(*) AS n, sum(l_extendedprice) AS revenue\nFROM lineitem\nWHERE l_shipdate <= DATE '1998-09-02'\nGROUP BY l_returnflag\nORDER BY l_returnflag"},
+  {"label": "Small dimension lookup (custom)", "sql": "SELECT n_name, r_name FROM nation JOIN region ON n_regionkey = r_regionkey ORDER BY n_name"},
+  {"label": "Big join, no filter (custom)", "sql": "SELECT c_name, sum(o_totalprice) AS total\nFROM customer JOIN orders ON c_custkey = o_custkey\nJOIN lineitem ON l_orderkey = o_orderkey\nGROUP BY c_name\nORDER BY total DESC\nLIMIT 10"},
+  {"label": "Not in TPC-H schema (flag demo)", "sql": "SELECT user_id, count(*) FROM web_events WHERE created_at > now() - interval '7 days' GROUP BY user_id"},
+  {"label": "Write statement (rejected demo)", "sql": "DELETE FROM orders WHERE o_orderkey < 100"}
+]
