@@ -1,15 +1,40 @@
 {
   "source": "docs/rq1_results_v1.md, Table 1 (official RQ1 v1 run, out-of-fold, grouped evaluation, 4,784 development cases / 194 groups). Copied, not recomputed.",
   "regression": [
-    {"model": "reg_train_median", "role": "baseline", "median_q": 5.5987, "p90_q": 86.1265, "p95_q": 1625.3704},
-    {"model": "reg_cost_ols", "role": "baseline (planner cost only)", "median_q": 1.5161, "p90_q": 3.9458, "p95_q": 5.1731},
-    {"model": "reg_ridge_all", "role": "learned", "median_q": 1.3576, "p90_q": 2.3861, "p95_q": 3.2931},
-    {"model": "reg_hgb_all", "role": "learned (best)", "median_q": 1.1258, "p90_q": 1.7524, "p95_q": 2.1812}
+    {
+      "model": "reg_train_median",
+      "role": "baseline",
+      "median_q": 5.5987,
+      "p90_q": 86.1265,
+      "p95_q": 1625.3704
+    },
+    {
+      "model": "reg_cost_ols",
+      "role": "baseline (planner cost only)",
+      "median_q": 1.5161,
+      "p90_q": 3.9458,
+      "p95_q": 5.1731
+    },
+    {
+      "model": "reg_ridge_all",
+      "role": "learned",
+      "median_q": 1.3576,
+      "p90_q": 2.3861,
+      "p95_q": 3.2931
+    },
+    {
+      "model": "reg_hgb_all",
+      "role": "learned (lowest median q-error)",
+      "median_q": 1.1258,
+      "p90_q": 1.7524,
+      "p95_q": 2.1812
+    }
   ],
   "classification_1s": [
     "At the predeclared 0.5 operating point (untuned; not a recommended production threshold) the learned classifiers caught 333 and 338 of 393 development cases that ran >= 1 s, versus 243 for the cost-logistic baseline.",
     "Each learned classifier raised 29 false alarms among 4,391 faster cases (baseline: 21).",
-    "All 393 positives are at SF 1; SF 0.1 has none, so this says nothing about slow-query detection at SF 0.1. No 10 s flag is offered."
+    "All 393 positives are at SF 1; SF 0.1 has none, so this says nothing about slow-query detection at SF 0.1. No 10 s flag is offered.",
+    "Classifier probabilities are not calibrated for use as a risk percentage; use the label at the stated operating point only as a screening signal."
   ],
-  "note": "These are the team's full-dataset results. The live predictor in this demo is a smaller model trained on the 220-case pilot dataset in this repository and has its own, separately reported errors."
+  "note": "These are the team's full-dataset results on their evaluation data. They describe past error, not a guarantee for any new query. The live predictor in this demo is a smaller model trained on the 220-case pilot dataset in this repository and has its own, separately reported errors."
 }

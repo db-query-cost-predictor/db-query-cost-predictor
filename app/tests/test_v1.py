@@ -114,3 +114,60 @@ def test_all_eight_handoff_models_are_loaded_and_documented_outputs_returned(pre
     assert [m["ms"] for m in out["other_models"] if m["model_id"] == "reg_scale_cost_ols"][0] == pytest.approx(direct)
     p = float(pred.models["clf_scale_cost_logistic"].predict_proba(x)[0, pred.pos_idx["clf_scale_cost_logistic"]])
     assert [c["p"] for c in out["classifiers"] if c["model_id"] == "clf_scale_cost_logistic"][0] == pytest.approx(p)
+
+
+# ---- run-directory integrity (metrics provenance, environment, ambiguity) ----
+import shutil as _sh
+
+
+def _copy_run(tmp_path):
+    root = Path(os.environ["QCP_V1_RESULTS"])
+    src = next(p.parent for p in root.glob("**/handoff/handoff_manifest.json")).parent
+    dst = tmp_path / "run"
+    _sh.copytree(src, dst)
+    return dst
+
+
+@pytest.mark.skipif(not os.environ.get("QCP_V1_RESULTS"), reason="set QCP_V1_RESULTS")
+def test_tampered_metrics_are_ignored_not_trusted(tmp_path):
+    from qcp_demo.v1 import V1Predictor
+    run = _copy_run(tmp_path)
+    assert V1Predictor(run).metrics
+    (run / "metrics_regression.csv").write_text((run / "metrics_regression.csv").read_text() + "\n")
+    p = V1Predictor(run)
+    assert p.metrics == {} and "output manifest" in p.metrics_note
+    ex = dataset.build_examples(dataset.find_dataset_root(Path(DS)))[0]
+    out = p.predict(ex["sql"], ex["plan"], ex["scale_factor"], 4096)
+    assert out["ok"] is True
+    assert out["band_90"] is None and out["band_50"] is None
+
+
+@pytest.mark.skipif(not os.environ.get("QCP_V1_RESULTS"), reason="set QCP_V1_RESULTS")
+def test_missing_metrics_give_no_bands(tmp_path):
+    from qcp_demo.v1 import V1Predictor
+    run = _copy_run(tmp_path)
+    (run / "metrics_regression.csv").unlink()
+    p = V1Predictor(run)
+    assert p.metrics == {} and "missing" in p.metrics_note
+
+
+@pytest.mark.skipif(not os.environ.get("QCP_V1_RESULTS"), reason="set QCP_V1_RESULTS")
+def test_two_run_directories_are_refused(tmp_path):
+    from qcp_demo.v1 import V1IntegrityError, V1Predictor
+    run = _copy_run(tmp_path)
+    box = tmp_path / "box"
+    _sh.copytree(run, box / "a")
+    _sh.copytree(run, box / "b")
+    with pytest.raises(V1IntegrityError, match="exactly one"):
+        V1Predictor(box)
+
+
+@pytest.mark.skipif(not os.environ.get("QCP_V1_RESULTS"), reason="set QCP_V1_RESULTS")
+def test_a_scikit_learn_mismatch_refuses_unless_overridden(monkeypatch):
+    import sklearn
+    from qcp_demo.v1 import V1IntegrityError, V1Predictor
+    monkeypatch.setattr(sklearn, "__version__", "0.0.1")
+    with pytest.raises(V1IntegrityError, match="refusing to load"):
+        V1Predictor(Path(os.environ["QCP_V1_RESULTS"]))
+    monkeypatch.setenv("QCP_ALLOW_SKLEARN_MISMATCH", "1")
+    assert V1Predictor(Path(os.environ["QCP_V1_RESULTS"])).env_warning

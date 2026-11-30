@@ -162,9 +162,9 @@
     <ul>
       <li><b>Training data:</b> TPC-H-style queries, scale factor 0.1, PostgreSQL 16, one machine, warm cache, 220 cases (22 templates × 10 seeds).</li>
       <li><b>Different data sizes, hardware or schemas</b> are extrapolation; unknown tables are flagged.</li>
-      <li>The prediction is a <b>typical (median-like) runtime</b>, not a worst case. The band shows the typical error from held-out data.</li>
-      <li>Only a single read-only <code>SELECT</code>/<code>WITH</code> is accepted (the repository's own safety validator). Nothing is executed.</li>
-      <li><b>Rewrites</b> are LLM suggestions, always unverified until you compare results on your data (or use the optional database check). The hints are rule-based advice, not guarantees.</li>
+      <li>The prediction is a <b>typical (median-like) runtime</b>, not a worst case. The band, when shown, is historical error from past evaluation data, not a guarantee for this query.</li>
+      <li>Only a single read-only <code>SELECT</code>/<code>WITH</code> is accepted (the repository's own safety validator). Predicting never runs your query; with a database connected, the plan comes from plain <code>EXPLAIN</code> only. Verifying a rewrite or running the gated pipeline does execute both queries read-only, on a repeatable-read snapshot, under a restricted role.</li>
+      <li><b>Rewrites</b> are LLM suggestions, unverified until checked: the quick suggestion is never checked; the gated pipeline and the verify step compare exact results on this database's snapshot, which shows agreement on that data only, not general equivalence. The hints are rule-based advice, not guarantees.</li>
       <li><b>Not offered:</b> a 10-second flag (not evaluable in v1) and any probability with a tuned threshold.</li>
       <li><b>RQ1 v1 model:</b> when the server is started with the results ZIP, pasting a plain EXPLAIN plan uses the team's saved <code>reg_hgb_all</code> (files are SHA-256-checked against the manifest first). Without a plan, a small fallback model trained on the 220-case pilot data is used and labelled as such. The 1 s probability is shown at the predeclared 0.5 point, untuned.</li>
       <li>Examples marked <b>[v1]</b> are real development cases; the hand-off models were refit on all development rows, so the green "measured" marker is illustrative, never an accuracy test. Accuracy figures come only from the saved out-of-fold results.</li>
@@ -210,21 +210,24 @@ function renderResult(r) {
   box.appendChild(el("div", modeText, "mute"));
 
   // range bar on a log axis covering band_90 (and the measured value if known)
-  const pts = [r.band_90[0], r.band_90[1], r.predicted_ms].concat(measured ? [measured] : []);
+  const hasBands = !!(r.band_90 && r.band_50);
+  if (!hasBands) box.appendChild(el("p", "No saved error statistics are available for this model, so no error band is shown.", "mute"));
+  const pts = (hasBands ? [r.band_90[0], r.band_90[1]] : []).concat([r.predicted_ms], measured ? [measured] : []);
   const lo = Math.min(...pts) / 1.3, hi = Math.max(...pts) * 1.3, L = Math.log;
   const pos = (v) => ((L(v) - L(lo)) / (L(hi) - L(lo)) * 100);
   const sc = el("div", undefined, "scale");
   sc.appendChild(el("div", undefined, "axis"));
   const mk = (cls, a, b) => { const d = el("div", undefined, cls); d.style.left = pos(a) + "%"; if (b) d.style.width = (pos(b) - pos(a)) + "%"; sc.appendChild(d); return d; };
-  mk("b90", r.band_90[0], r.band_90[1]); mk("b50", r.band_50[0], r.band_50[1]); mk("pt", r.predicted_ms);
+  if (hasBands) { mk("b90", r.band_90[0], r.band_90[1]); mk("b50", r.band_50[0], r.band_50[1]); }
+  mk("pt", r.predicted_ms);
   if (measured) { const m = mk("meas", measured); m.title = "measured in pilot"; }
   box.appendChild(sc);
   const tk = el("div", undefined, "ticks"); tk.appendChild(el("span", fmtMs(lo))); tk.appendChild(el("span", "log scale")); tk.appendChild(el("span", fmtMs(hi))); box.appendChild(tk);
 
   const ctx = el("p", undefined, "mute");
-  ctx.textContent = `Typical error band: half of such queries land within ${fmtMs(r.band_50[0])} – ${fmtMs(r.band_50[1])} (dark), ` +
+  if (hasBands) ctx.textContent = `Historical error context (observed on past evaluation data, not a guarantee for this query): half of past queries landed within ${fmtMs(r.band_50[0])} – ${fmtMs(r.band_50[1])} (dark), ` +
     `nine in ten within ${fmtMs(r.band_90[0])} – ${fmtMs(r.band_90[1])} (light). ` +
-    (r.band_scheme === "v1_grouped_cv" ? "Bands use the saved RQ1 out-of-fold median and p90 q-error (whole query groups held out)." :
+    (r.band_scheme === "v1_grouped_cv" ? "Bands are the saved RQ1 out-of-fold median and p90 q-error (whole query groups held out), shown as historical context only." :
      r.band_scheme === "known_template" ? "Known TPC-H shape: tighter band from within-template errors." : "Unseen shape: wider band from leave-template-out errors.");
   box.appendChild(ctx);
   if (measured) box.appendChild(el("p", `Green marker: measured median in the dataset = ${fmtMs(measured)} . This case was part of the training data, so it is shown for orientation only and no accuracy is computed from it.`, "mute"));

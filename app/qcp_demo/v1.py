@@ -16,6 +16,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import warnings
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,7 @@ TRAIN_WORK_MEM_KB = (4096.0, 256.0)
 OBSERVED_MS_RANGE = (0.011, 6906.413)  # docs/team_handoff.md "Scope to enforce or flag"
 USED_MODELS = ("reg_cost_ols", "reg_scale_cost_ols", "reg_ridge_all", "reg_hgb_all",
                "clf_cost_logistic", "clf_scale_cost_logistic", "clf_logistic_all", "clf_hgb_all")  # all 8 hand-off models
-REG_LABELS = {"reg_hgb_all": "HistGradientBoosting, 69 features (best)", "reg_ridge_all": "Ridge, 69 features",
+REG_LABELS = {"reg_hgb_all": "HistGradientBoosting, 69 features (lowest median q-error)", "reg_ridge_all": "Ridge, 69 features",
               "reg_scale_cost_ols": "Planner cost + scale factor (linear)", "reg_cost_ols": "Planner cost only (ln cost, linear)"}
 CLF_LABELS = {"clf_hgb_all": "HistGradientBoosting, 69 features (headline)", "clf_logistic_all": "Logistic, 69 features",
               "clf_scale_cost_logistic": "Logistic: planner cost + scale factor", "clf_cost_logistic": "Logistic: planner cost only"}
@@ -58,6 +59,8 @@ def find_handoff_dir(root: Path) -> Path:
     hits = [root] if (root / "handoff_manifest.json").exists() else sorted(root.glob("**/handoff/handoff_manifest.json"))
     if not hits:
         raise FileNotFoundError(f"no handoff/handoff_manifest.json under {root}")
+    if len(hits) > 1:
+        raise V1IntegrityError(f"{len(hits)} handoff manifests found under {root}; point QCP_V1_RESULTS at exactly one run directory")
     return hits[0] if hits[0].is_dir() else hits[0].parent
 
 
@@ -76,8 +79,12 @@ class V1Predictor:
                 raise V1IntegrityError(f"{mid}: file missing or SHA-256 does not match the manifest; refusing to load")
         self.hash_checked = len(specs)
         want = self.manifest["dependency_versions"]["scikit-learn"]
-        self.env_warning = None if sklearn.__version__ == want else (
-            f"scikit-learn {sklearn.__version__} installed, models were saved with {want}; results may differ or loading may fail")
+        self.env_warning = None
+        if sklearn.__version__ != want:
+            msg = f"scikit-learn {sklearn.__version__} installed, models were saved with {want}"
+            if os.environ.get("QCP_ALLOW_SKLEARN_MISMATCH") != "1":
+                raise V1IntegrityError(msg + "; refusing to load (install the pinned version, or set QCP_ALLOW_SKLEARN_MISMATCH=1 to accept possibly different results)")
+            self.env_warning = msg + "; loaded by explicit override, results may differ"
         self.columns = {mid: list(specs[mid]["inputs"]["ordered_columns"]) for mid in USED_MODELS}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -89,7 +96,16 @@ class V1Predictor:
         """Pooled (unstratified) out-of-fold, fold_group metrics from the saved results file."""
         out: dict[str, dict[str, Any]] = {}
         p = self.run_dir / "metrics_regression.csv"
+        self.metrics_note = None
         if not p.exists():
+            self.metrics_note = "metrics_regression.csv is missing: no error bands are shown"
+            return out
+        try:
+            recorded = json.loads((self.run_dir / "output_manifest.json").read_text(encoding="utf-8"))["files"][p.name]
+        except (OSError, ValueError, KeyError, TypeError):
+            recorded = None
+        if recorded != sha256_file(p):
+            self.metrics_note = "metrics_regression.csv does not match the run's output manifest: no error bands are shown"
             return out
         with open(p, encoding="utf-8", newline="") as fh:
             for r in csv.DictReader(fh):
@@ -102,7 +118,7 @@ class V1Predictor:
     def info(self) -> dict[str, Any]:
         return {"loaded": True, "run_id": self.manifest["run_id"], "label": self.manifest["label"], "fit_rows": self.manifest["fit_rows"],
                 "models_hash_verified": self.hash_checked, "manifest_sha256": EXPECTED_MANIFEST_SHA256,
-                "sklearn": sklearn.__version__, "env_warning": self.env_warning, "metrics": self.metrics}
+                "sklearn": sklearn.__version__, "env_warning": self.env_warning, "metrics_note": self.metrics_note, "metrics": self.metrics}
 
     # ------------------------------------------------------------------ features
     def feature_row(self, sql: str, plan: Any, scale_factor: float, work_mem_kb: float) -> dict[str, float]:
@@ -193,7 +209,7 @@ class V1Predictor:
                               "median_q": mq.get("median_qerror"), "p90_q": mq.get("p90_qerror"), "p95_q": mq.get("p95_qerror")},
             "classifiers": [{"model_id": m, "label": CLF_LABELS[m], "p": probs[m], "label_at_0_5": 1 if probs[m] >= 0.5 else 0} for m in CLF_LABELS],
             "prob_ge_1s": {"p": prob, "label_at_0_5": 1 if prob >= 0.5 else 0, "operating_point": 0.5, "note": PROB_NOTE,
-                           "caveat": "All positives in the training data are at scale factor 1; there are none at 0.1."},
+                           "caveat": "All positives in the training data are at scale factor 1; there are none at 0.1. The probability is not calibrated; treat it as a screening score, not a risk percentage."},
             "est_total_cost": scalars["est_total_cost"],
             "unknown_tables": unknown,
             "flags": flags,
